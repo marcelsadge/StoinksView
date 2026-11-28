@@ -98,7 +98,7 @@ export class ChartController {
       },
     };
     if (!symbol) {
-      return { ...base, note: 'No stock chart is open (the user is on the portfolio page). Use set_symbol to open one.' };
+      return { ...base, note: 'No stock chart is open (the user is on the home page, which shows a SPY market overview). Use set_symbol to open one.' };
     }
 
     const overlays = this.overlaysFor(symbol).map(describeOverlay);
@@ -137,7 +137,7 @@ export class ChartController {
   async describeForPrompt() {
     const d = await this.describe();
     if (!d.symbol) {
-      return `- Page: portfolio home, no stock chart open (use set_symbol to open one)\n- Timeframe: ${d.timeframe}`;
+      return `- Page: home (SPY market overview), no stock chart open (use set_symbol to open one)\n- Timeframe: ${d.timeframe}`;
     }
     const onOff = (flag) => (flag ? 'on' : 'off');
     const lines = [

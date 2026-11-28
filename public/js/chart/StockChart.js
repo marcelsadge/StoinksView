@@ -124,6 +124,10 @@ export class StockChart extends EventEmitter {
     this.type = 'line';
     this.options = { showVolume: false, showGrid: false };
     this.overlaySpecs = [];
+    /** @type {Bar[]} Daily history for `daily_sma` overlays. */
+    this.dailyPoints = [];
+    /** @type {Map<string, Array<{ t: number, v: number }>>} Economic series for `macro_series` overlays, by source. */
+    this.macroSeries = new Map();
     this.message = null;
     this.size = { width: 1, height: 1, dpr: 1 };
 
@@ -196,6 +200,26 @@ export class StockChart extends EventEmitter {
   }
 
   /**
+   * Daily bars that `daily_sma` overlays average over. They can reach back further than the bars on
+   * screen, so long moving averages show from the first visible bar.
+   * @param {Bar[] | null | undefined} points Daily bars, oldest first.
+   */
+  setDailyHistory(points) {
+    this.dailyPoints = points ?? [];
+    this.#invalidate();
+  }
+
+  /**
+   * An economic series that `macro_series` overlays with this `source` draw.
+   * @param {string} source e.g. `global-m2`.
+   * @param {Array<{ t: number, v: number }>} points Oldest first.
+   */
+  setMacroSeries(source, points) {
+    this.macroSeries.set(source, points ?? []);
+    this.#invalidate();
+  }
+
+  /**
    * Replace any of the label formatters (omitted ones are kept).
    * @param {object} formatters
    * @param {(t: number) => string} [formatters.formatTime]
@@ -231,12 +255,13 @@ export class StockChart extends EventEmitter {
   /**
    * Current value of each indicator overlay at a bar index (defaults to the last bar).
    * @param {number} [index] Bar index.
-   * @returns {Map<string, number | null>} Value by overlay id (bands report their middle line).
+   * @returns {Map<string, number | null>} Value by overlay id (bands report their middle line; rescaled
+   *   series report their own units, not the fitted price).
    */
   overlayValuesAt(index = this.data.points.length - 1) {
     const values = new Map();
     for (const o of this.#resolved) {
-      if (o.kind === 'line') values.set(o.id, o.values[index] ?? null);
+      if (o.kind === 'line') values.set(o.id, (o.rawValues ?? o.values)[index] ?? null);
       else if (o.kind === 'band') values.set(o.id, o.middle[index] ?? null);
     }
     return values;
@@ -260,7 +285,7 @@ export class StockChart extends EventEmitter {
 
   /** Re-resolve overlays and drop the cached layout after data, type, options or overlays change. */
   #invalidate() {
-    this.#resolved = resolveOverlays(this.overlaySpecs, this.data.points, this.timeIndex);
+    this.#resolved = resolveOverlays(this.overlaySpecs, this.data.points, this.timeIndex, this.dailyPoints, this.macroSeries);
     this.#layout = null;
     this.requestRender();
   }

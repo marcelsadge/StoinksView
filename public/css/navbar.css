@@ -1,4 +1,4 @@
-/* Top navigation bar, ticker search and account menu. */
+/* Top navigation bar, ticker search and settings menu. */
 .navbar {
   position: relative;
   z-index: 20;
@@ -167,12 +167,12 @@
   white-space: nowrap;
 }
 
-/* Account menu */
-.navbar__account {
+/* Settings menu */
+.navbar__settings {
   position: relative;
 }
 
-.account-menu {
+.settings-menu {
   position: absolute;
   top: calc(100% + 8px);
   right: 0;
@@ -186,35 +186,18 @@
   box-shadow: var(--shadow-pop);
 }
 
-.account-menu__title {
-  font-size: var(--text-md);
-  font-weight: 700;
-}
-
-.account-menu__row {
-  display: flex;
-  justify-content: space-between;
-  color: var(--text-secondary);
-}
-
-.account-menu__value {
-  color: var(--text);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-
-.account-menu__field {
+.settings-menu__field {
   display: grid;
   gap: 6px;
   color: var(--text-secondary);
   font-size: var(--text-sm);
 }
 
-.account-menu__field .input {
+.settings-menu__field .input {
   background-color: var(--surface-3);
 }
 
-.account-menu__note {
+.settings-menu__note {
   color: var(--text-muted);
   font-size: var(--text-xs);
 }

@@ -40,13 +40,20 @@ export function priceDigits(value) {
 }
 
 /**
- * Format a price as currency, e.g. "$1,234.56".
+ * Pseudo-currency for instruments quoted in percent (Treasury yields, interest rates): their
+ * "prices" are formatted like "4.936%" instead of as money.
+ */
+export const PERCENT_UNIT = '%';
+
+/**
+ * Format a price as currency, e.g. "$1,234.56", or as a percent ("4.936%") for {@link PERCENT_UNIT}.
  * @param {number} value Price.
- * @param {string} [currency='USD'] ISO currency code; invalid codes fall back to a plain "$".
+ * @param {string} [currency='USD'] ISO currency code or `%`; invalid codes fall back to a plain "$".
  * @returns {string} The formatted price, or "—" for a non-finite value.
  */
 export function formatPrice(value, currency = 'USD') {
   if (!Number.isFinite(value)) return '—';
+  if (currency === PERCENT_UNIT) return `${value.toFixed(3)}%`;
   try {
     return currencyFormatter(currency || 'USD', priceDigits(value)).format(value);
   } catch {
@@ -64,6 +71,7 @@ export function formatPrice(value, currency = 'USD') {
 export function formatAxisPrice(value, step, currency = 'USD') {
   if (!Number.isFinite(value)) return '';
   const digits = step >= 1 ? 0 : step >= 0.01 ? 2 : 4;
+  if (currency === PERCENT_UNIT) return `${value.toFixed(Math.min(digits, 3))}%`;
   try {
     return currencyFormatter(currency || 'USD', digits).format(value);
   } catch {

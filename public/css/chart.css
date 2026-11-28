@@ -253,6 +253,10 @@
   font-weight: 600;
 }
 
+.overlay-chip.is-locked {
+  padding-right: 10px;
+}
+
 .overlay-chip__swatch {
   flex: none;
   width: 12px;

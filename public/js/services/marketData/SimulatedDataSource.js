@@ -69,7 +69,7 @@ export class SimulatedDataSource {
     const base = {
       symbol,
       name: info.legalName ?? info.name,
-      currency: 'USD',
+      currency: info.kind === 'rate' ? '%' : 'USD',
       exchange: 'Simulated market',
       source: 'simulated',
       timeframe: timeframe.id,
@@ -103,6 +103,9 @@ export class SimulatedDataSource {
       }
       case '1Y':
         points = daily.filter((p) => p.t >= last.civil - 365 * DAY);
+        break;
+      case '10Y':
+        points = daily;
         break;
       case '5Y':
         points = groupConsecutive(

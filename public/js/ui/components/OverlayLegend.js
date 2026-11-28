@@ -1,6 +1,7 @@
 import { h } from '../dom.js';
 import { icon } from '../icons.js';
 import { overlayTitle } from '../../chart/overlays.js';
+import { formatCompact } from '../../utils/format.js';
 
 /**
  * Chips above the chart listing every overlay (from the user or the AI), with live values for
@@ -19,6 +20,8 @@ export class OverlayLegend {
     this.formatPrice = formatPrice;
     /** @type {Map<string, HTMLElement>} Value slot of each chip, by overlay id. */
     this.valueEls = new Map();
+    /** @type {Map<string, string | undefined>} Each overlay's `valueFormat`, by id. */
+    this.valueFormats = new Map();
     this.el = h('div', { class: 'overlay-legend', hidden: true });
   }
 
@@ -28,6 +31,7 @@ export class OverlayLegend {
    */
   setOverlays(specs) {
     this.valueEls.clear();
+    this.valueFormats = new Map(specs.map((spec) => [spec.id, spec.valueFormat]));
     const chips = specs.map((spec) => {
       const value = h('span', { class: 'overlay-chip__value' });
       this.valueEls.set(spec.id, value);
@@ -35,20 +39,22 @@ export class OverlayLegend {
       swatch.style.background = spec.color;
       return h(
         'span',
-        { class: 'overlay-chip', title: `${spec.id} · ${spec.type}` },
+        { class: spec.locked ? 'overlay-chip is-locked' : 'overlay-chip', title: spec.locked ? 'Turn off in the Indicators panel' : `${spec.id} · ${spec.type}` },
         swatch,
         h('span', { class: 'overlay-chip__label' }, overlayTitle(spec)),
         value,
-        h('button', {
-          class: 'overlay-chip__remove',
-          type: 'button',
-          'aria-label': `Remove ${overlayTitle(spec)}`,
-          html: icon('close', 12),
-          onclick: () => this.onRemove(spec.id),
-        }),
+        spec.locked
+          ? null
+          : h('button', {
+              class: 'overlay-chip__remove',
+              type: 'button',
+              'aria-label': `Remove ${overlayTitle(spec)}`,
+              html: icon('close', 12),
+              onclick: () => this.onRemove(spec.id),
+            }),
       );
     });
-    if (specs.length > 1) {
+    if (specs.filter((spec) => !spec.locked).length > 1) {
       chips.push(h('button', { class: 'overlay-legend__clear', type: 'button', onclick: () => this.onClear() }, 'Clear all'));
     }
     this.el.replaceChildren(...chips);
@@ -62,7 +68,9 @@ export class OverlayLegend {
   setValues(values) {
     for (const [id, el] of this.valueEls) {
       const value = values.get(id);
-      el.textContent = Number.isFinite(value) ? this.formatPrice(value) : '';
+      if (!Number.isFinite(value)) el.textContent = '';
+      else if (this.valueFormats?.get(id) === 'usd_compact') el.textContent = `$${formatCompact(value)}`;
+      else el.textContent = this.formatPrice(value);
     }
   }
 }
