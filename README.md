@@ -17,19 +17,21 @@ Use `$env:PORT=3001; npm start` to change the port.
 
 If PowerShell says `npm.ps1 cannot be loaded because running scripts is disabled`, run `npm.cmd start` (or `node server/server.js`) instead. To make plain `npm` work in PowerShell, allow local scripts once with `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
 
-`scripts\serve.ps1` is a Node-free static server for poking at the UI only: without the Node server the app shows a "start the server" message instead of prices (or you can pick the offline demo in the Account menu).
+`scripts\serve.ps1` is a Node-free static server for poking at the UI only: without the Node server the app shows a "start the server" message instead of prices (or you can pick the offline demo in the Settings menu).
 
 ## Real-time prices
 
-Prices are real market data from Yahoo Finance's public, keyless endpoints (the same ones open-source libraries like yfinance use). Nothing is simulated unless you explicitly pick **Offline demo** in the Account menu.
+Prices are real market data from Yahoo Finance's public, keyless endpoints (the same ones open-source libraries like yfinance use). Nothing is simulated unless you explicitly pick **Offline demo** in the Settings menu.
 
 | Data | Path | Why it's fast |
 | --- | --- | --- |
 | Live ticks | Browser ↔ Yahoo streamer WebSocket (`wss://streamer.finance.yahoo.com`), protobuf decoded in `yahooStreamDecoder.js` | Pushed as trades happen, no polling. Falls back to 5 s polling through the server if the socket fails. |
 | Chart bars | `GET /api/market/chart/:symbol` → Yahoo `v8/finance/chart` | Server shares identical in-flight requests and caches with stale-while-revalidate; the browser caches too, cancels superseded requests, and prefetches 1W/1M/3M/1Y plus whatever range or ticker you hover. |
 | Quotes + sparklines | `GET /api/market/quotes?symbols=…` → Yahoo `v7/finance/spark` (20 symbols per upstream call, in parallel) | `QuoteBatcher` merges every quote request made in the same moment into one HTTP call, so a whole watchlist loads in one round trip. |
+| Treasury yields + US rate | `US02Y`, `US05Y`, `US10Y`, `US30Y`, `USINTR` go through the same chart/quotes routes, but the server loads them from TradingView (`TVC:*`, `ECONOMICS:USINTR`) | Same response shape as Yahoo symbols, cached the same way; values are in percent (shown as `4.936%`). No real-time ticks, so they refresh with the regular polling. |
+| Global M2 indicator | `GET /api/macro/global-m2` → TradingView `ECONOMICS:*M2` series over its chart WebSocket, converted to USD with Yahoo daily FX (`EURUSD=X`, …) | 18 series load over one socket; the daily total is cached for 1 h on the server and in the browser. Needs Node 22+ (built-in WebSocket). |
 
-The chart only renders once real data has arrived. Until then it shows a skeleton; switching ranges keeps the old chart dimmed under a progress bar; failures show an error with **Retry** (or a "start the server" message). Ticks update the price, the newest bar, stats, positions and the order card in place; pre-market and after-hours prices appear on a second line. Yahoo's endpoints are unofficial, so they can be rate-limited or change without notice.
+The chart only renders once real data has arrived. Until then it shows a skeleton; switching ranges keeps the old chart dimmed under a progress bar; failures show an error with **Retry** (or a "start the server" message). Ticks update the price, the newest bar, stats, positions and the moving averages in place; pre-market and after-hours prices appear on a second line. Yahoo's endpoints are unofficial, so they can be rate-limited or change without notice.
 
 ## Connect a local model (e.g. Kimi)
 
@@ -57,8 +59,11 @@ Every request also includes the current chart (symbol, timeframe, price summary,
 server/                     Node server (no dependencies)
   server.js                 routes + startup
   staticFiles.js            serves public/
-  marketRoutes.js           /api/market/chart/:symbol and /api/market/quotes (validation + errors)
+  marketRoutes.js           /api/market/chart/:symbol, /api/market/quotes, /api/macro/global-m2 (validation + errors)
   yahooFinance.js           Yahoo client: request sharing, stale-while-revalidate cache, batching, normalization
+  tradingView.js            minimal TradingView chart-WebSocket client
+  tradingViewMarket.js      US02Y/US05Y/US10Y/US30Y/USINTR from TradingView, shaped like Yahoo chart/quote responses
+  globalM2.js               Global M2: 18 countries' money supply in USD (daily FX), summed per day
   llmProxy.js               /api/llm/* → your model server (streaming)
   httpUtils.js              JSON/body helpers, same-origin guard
 scripts/serve.ps1           Node-free static server
@@ -82,7 +87,7 @@ public/
       overlays.js           overlay model: validate specs → drawing primitives
       indicators.js         SMA, EMA, Bollinger, VWAP, regression
       scales.js, colors.js, renderers/
-    ui/                     pages (Home, Stock) and components (navbar, order card, lists…)
+    ui/                     pages (Home, Stock) and components (navbar, moving averages, lists…)
     ai/
       ChatSession.js        agent loop: stream → tool calls → approvals → results → repeat
       systemPrompt.js, toolCallParser.js, aiSettings.js

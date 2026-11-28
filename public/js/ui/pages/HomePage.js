@@ -1,22 +1,27 @@
 import { h, setTrendClass } from '../dom.js';
-import { REFRESH_INTERVAL_MS, getTimeframe } from '../../config.js';
+import { HOME_SYMBOL, MOVING_AVERAGE_TIMEFRAME, REFRESH_INTERVAL_MS, getTimeframe } from '../../config.js';
 import { TICKERS, TICKER_SYMBOLS, getTicker } from '../../data/tickers.js';
 import { StockChart } from '../../chart/StockChart.js';
+import { indicatorOverlaySpecs } from '../../chart/overlays.js';
+import { summarizeSeries } from '../../services/marketData/seriesUtils.js';
+import { loadMacroSeriesFor } from '../../services/macroData.js';
 import { formatAxisPrice, formatAxisTime, formatChartTime, formatPercent, formatPrice } from '../../utils/format.js';
 import { PriceHeader } from '../components/PriceHeader.js';
 import { TimeframeBar } from '../components/TimeframeBar.js';
 import { ChartStatus } from '../components/ChartStatus.js';
 import { ListsPanel } from '../components/ListsPanel.js';
+import { OverlayLegend } from '../components/OverlayLegend.js';
 
-/** @typedef {import('../../services/PortfolioService.js').ValueSeries} ValueSeries */
+/** @typedef {import('../../services/marketData/seriesUtils.js').Series} Series */
+/** @typedef {import('../../services/marketData/seriesUtils.js').SeriesSummary} SeriesSummary */
 
 /** Number of cards in "Top movers". */
 const MOVER_COUNT = 6;
 
 /**
- * Home (#/): portfolio value + chart, buying power, top movers, and the Stocks/Watchlist card.
- * The portfolio chart only renders once every position's real prices have loaded; the value then
- * follows real-time ticks.
+ * Home (#/): a market overview chart of {@link HOME_SYMBOL} (with the active indicators), top movers,
+ * and the Stocks/Watchlist card. The chart only renders once real bars have loaded, then follows
+ * real-time ticks.
  */
 export class HomePage {
   /** @type {Array<() => void>} Unsubscribe functions. */
@@ -26,16 +31,17 @@ export class HomePage {
   #token = 0;
   /** @type {AbortController | null} */
   #abort = null;
-  /** @type {(ValueSeries & { timeframe: string }) | null} Portfolio value on screen. */
-  #valueSeries = null;
-  /** Stops following the holdings' ticks. */
-  #unwatch = () => {};
+  /** @type {Series | null} Bars on screen. */
+  #series = null;
+  /** @type {SeriesSummary | null} */
+  #summary = null;
+  #unmounted = false;
 
   /**
    * @param {object} deps
-   * @param {import('../../core/Store.js').Store} deps.store Timeframe.
+   * @param {import('../../core/Store.js').Store} deps.store Timeframe and indicators.
    * @param {import('../../services/marketData/MarketDataService.js').MarketDataService} deps.marketData
-   * @param {import('../../services/PortfolioService.js').PortfolioService} deps.portfolio
+   * @param {import('../../services/PortfolioService.js').PortfolioService} deps.portfolio Stocks list.
    * @param {import('../../services/WatchlistService.js').WatchlistService} deps.watchlist
    */
   constructor({ store, marketData, portfolio, watchlist }) {
@@ -43,26 +49,28 @@ export class HomePage {
     this.marketData = marketData;
     this.portfolio = portfolio;
     this.watchlist = watchlist;
+    this.symbol = HOME_SYMBOL;
   }
 
   /**
-   * Render the page, start loading the portfolio and movers, and refresh every
+   * Render the page, start loading the chart and movers, and refresh every
    * {@link REFRESH_INTERVAL_MS} while the tab is visible.
    * @param {HTMLElement} root
    */
   mount(root) {
     const warm = (symbol) => this.marketData.warm(symbol, this.store.get('timeframe'));
-    this.header = new PriceHeader();
+    const info = getTicker(this.symbol);
+    this.header = new PriceHeader({ title: `${info.unknown ? this.symbol : info.name} (${this.symbol})` });
     this.header.setLoading(true);
+    this.legend = new OverlayLegend({ formatPrice: (value) => formatPrice(value, this.#series?.currency), onRemove: () => {}, onClear: () => {} });
     this.chartHost = h('div', { class: 'chart-host' });
     this.chartFrame = h('div', { class: 'chart-frame' }, this.chartHost);
-    this.chartStatus = new ChartStatus(this.chartFrame, { onRetry: () => this.#loadPortfolio() });
+    this.chartStatus = new ChartStatus(this.chartFrame, { onRetry: () => this.#loadSeries() });
     this.timeframeBar = new TimeframeBar({
       active: this.store.get('timeframe'),
       onChange: (timeframe) => this.store.set({ timeframe }),
-      onPreview: (timeframe) => this.portfolio.positions().forEach((p) => this.marketData.warm(p.symbol, timeframe)),
+      onPreview: (timeframe) => this.marketData.warm(this.symbol, timeframe),
     });
-    this.cashEl = h('span', { class: 'buying-power__value' });
     this.moversGrid = h('div', { class: 'movers-grid' }, Array.from({ length: MOVER_COUNT }, () => h('div', { class: 'mover-card mover-card--skeleton' })));
     this.lists = new ListsPanel({ portfolio: this.portfolio, watchlist: this.watchlist, marketData: this.marketData, onPreview: warm });
     this.warm = warm;
@@ -74,8 +82,7 @@ export class HomePage {
         'div',
         { class: 'page__main' },
         this.header.el,
-        h('div', { class: 'chart-section' }, this.chartFrame, this.timeframeBar.el),
-        h('div', { class: 'buying-power' }, h('span', {}, 'Buying power'), this.cashEl),
+        h('div', { class: 'chart-section' }, this.legend.el, this.chartFrame, this.timeframeBar.el),
         h(
           'section',
           { class: 'section' },
@@ -83,27 +90,32 @@ export class HomePage {
           h('p', { class: 'section__subtitle' }, 'Stocks making the biggest moves today.'),
           this.moversGrid,
         ),
-        h('p', { class: 'page-disclaimer' }, 'Market data from Yahoo Finance; real-time where available. StoinksView is a paper-trading demo, and nothing here is financial advice.'),
+        h('p', { class: 'page-disclaimer' }, 'Market data from Yahoo Finance; real-time where available. StoinksView is for analysis only, and nothing here is financial advice.'),
       ),
       h('aside', { class: 'page__side' }, h('div', { class: 'side-stack' }, this.lists.el)),
     );
     root.append(this.el);
 
-    this.chart = new StockChart(this.chartHost, { formatPrice: (value) => formatPrice(value), formatAxisPrice });
+    this.chart = new StockChart(this.chartHost, { formatPrice: (value) => formatPrice(value, this.#series?.currency), formatAxisPrice });
     this.chart.on('hover', (hover) => this.#onHover(hover));
+    this.#applyIndicators();
 
     this.#offs.push(
       this.store.watch('timeframe', (timeframe) => {
         this.timeframeBar.setActive(timeframe);
-        this.#loadPortfolio();
+        this.#loadSeries();
       }),
-      this.portfolio.on('change', () => this.#loadPortfolio()),
+      this.store.watch('indicators', () => this.#applyIndicators()),
+      this.marketData.watch([this.symbol], (update) => this.#onLiveUpdate(update)),
     );
-    this.#loadPortfolio();
+    this.#loadSeries();
+    this.#loadDailyHistory();
     this.#loadMovers();
     this.#timer = window.setInterval(() => {
       if (document.hidden) return;
-      this.#loadPortfolio({ background: true });
+      this.#loadSeries({ background: true });
+      this.#loadDailyHistory();
+      this.#loadMacroSeries();
       this.#loadMovers();
       this.lists.refresh();
     }, REFRESH_INTERVAL_MS);
@@ -111,105 +123,138 @@ export class HomePage {
 
   /** Stop the refresh timer, cancel requests and unsubscribe. */
   unmount() {
+    this.#unmounted = true;
     window.clearInterval(this.#timer);
     this.#abort?.abort();
-    this.#unwatch();
     for (const off of this.#offs) off();
     this.chart.destroy();
     this.lists.destroy();
   }
 
   /**
-   * Load the portfolio value series for the current timeframe (seeding starter positions first if
-   * needed). The chart only appears once every holding's prices have loaded.
+   * Load bars for the current timeframe. Cached bars render immediately.
    * @param {object} [options]
    * @param {boolean} [options.background=false] Periodic refresh: no loading state, and a failure keeps the current chart.
    */
-  async #loadPortfolio({ background = false } = {}) {
+  async #loadSeries({ background = false } = {}) {
     const token = ++this.#token;
     this.#abort?.abort();
     const abort = new AbortController();
     this.#abort = abort;
-    const tf = getTimeframe(this.store.get('timeframe'));
-    this.cashEl.textContent = formatPrice(this.portfolio.cash);
-    if (!background) this.chartStatus.set(this.#valueSeries ? 'refreshing' : 'loading');
+    const timeframe = this.store.get('timeframe');
+
+    const cached = this.marketData.peekSeries(this.symbol, timeframe);
+    if (cached) this.#show(cached);
+    else if (!background) this.chartStatus.set(this.#series ? 'refreshing' : 'loading');
 
     try {
-      this.marketData.assertAvailable();
-      await this.portfolio.ensureSeeded(this.marketData);
-      const series = await this.portfolio.getValueSeries(this.marketData, tf.id, { signal: abort.signal });
+      const series = await this.marketData.getSeries(this.symbol, timeframe, { signal: abort.signal });
       if (token !== this.#token) return;
-      this.cashEl.textContent = formatPrice(this.portfolio.cash);
-      this.#watchHoldings(series.holdings ?? []);
-
-      if (!series.points.length) {
-        this.#valueSeries = null;
-        this.header.setSummary({ value: series.value, change: 0, changePct: 0, label: tf.changeLabel });
-        this.chartStatus.set('error', { message: 'Buy a stock to start your portfolio chart.', retryable: false });
-        return;
-      }
-      this.#valueSeries = { ...series, timeframe: tf.id };
-      this.chart.setFormatters({
-        formatTime: (t) => formatChartTime(t, tf.id),
-        formatAxisTime: (t) => formatAxisTime(t, tf.id),
-      });
-      this.chart.setData({
-        points: series.points,
-        reference: series.reference,
-        showReference: tf.id === '1D',
-        xEnd: tf.id === '1D' ? series.session?.end ?? null : null,
-      });
-      this.#renderHeader();
-      this.chartStatus.set('ready');
+      this.#show(series);
     } catch (error) {
       if (token !== this.#token || error?.name === 'AbortError') return;
-      if (background && this.#valueSeries) return; // keep the chart we have
-      this.chartStatus.set('error', { message: error.message || "Couldn't load your portfolio.", retryable: error.code !== 'NO_SERVER' });
-      if (!this.#valueSeries) this.header.setSummary({ value: NaN, change: NaN, changePct: NaN, label: '' });
+      if (this.#series?.timeframe === timeframe) return; // keep the chart we have
+      this.chartStatus.set('error', { message: error.message || "Couldn't load prices.", retryable: error.code !== 'NO_SERVER' });
+      if (!this.#summary) this.header.setSummary({ value: NaN, change: NaN, changePct: NaN, label: '' });
     }
   }
 
-  /** Portfolio value and change for the range; sets the page's up/down color. */
-  #renderHeader() {
-    const series = this.#valueSeries;
-    const value = series.points.at(-1).c;
-    const change = value - series.reference;
-    this.header.setSummary({
-      value,
-      change,
-      changePct: series.reference ? (change / series.reference) * 100 : 0,
-      label: getTimeframe(series.timeframe).changeLabel,
-    });
-    this.el.dataset.trend = change >= 0 ? 'up' : 'down';
+  /** Daily history for the moving-average indicators. Failures are quiet. */
+  async #loadDailyHistory() {
+    try {
+      const daily = await this.marketData.getSeries(this.symbol, MOVING_AVERAGE_TIMEFRAME.id, { priority: 'low' });
+      if (this.#unmounted) return;
+      this.chart.setDailyHistory(daily.points);
+      if (!this.chart.isHovering) this.legend.setValues(this.chart.overlayValuesAt());
+    } catch {
+      // indicators stay hidden until a later refresh succeeds
+    }
   }
 
   /**
-   * Follow real-time ticks for every holding and move the portfolio's latest value with them.
-   * @param {{ symbol: string, shares: number, lastPrice: number }[]} holdings
+   * Display loaded bars. Same timeframe and baseline → update points in place; otherwise re-render.
+   * @param {Series} series
    */
-  #watchHoldings(holdings) {
-    this.#unwatch();
-    this.#unwatch = this.marketData.watch(
-      holdings.map((h) => h.symbol),
-      () => this.#onTick(holdings),
-    );
-  }
-
-  /**
-   * Recompute the current value from the latest quotes and update the chart's last point.
-   * @param {{ symbol: string, shares: number, lastPrice: number }[]} holdings
-   */
-  #onTick(holdings) {
-    const series = this.#valueSeries;
-    if (!series) return;
-    let value = this.portfolio.cash;
-    for (const holding of holdings) value += holding.shares * (this.marketData.peekQuote(holding.symbol)?.price ?? holding.lastPrice);
-    const last = series.points.at(-1);
-    const previous = last.c;
-    last.o = last.h = last.l = last.c = value;
-    this.chart.updatePoints(series.points);
+  #show(series) {
+    const previous = this.#series;
+    const sameView =
+      previous?.timeframe === series.timeframe &&
+      previous.previousClose === series.previousClose &&
+      previous.session?.end === series.session?.end;
+    this.#series = series;
+    this.#summary = summarizeSeries(series);
+    if (!this.#summary) {
+      this.chartStatus.set('error', { message: `No ${getTimeframe(series.timeframe).label} prices for ${this.symbol} right now.` });
+      return;
+    }
+    if (sameView) {
+      this.chart.updatePoints(series.points);
+    } else {
+      const tf = getTimeframe(series.timeframe);
+      this.chart.setFormatters({
+        formatTime: (t) => formatChartTime(t, tf.id),
+        formatAxisTime: (t) => formatAxisTime(t, tf.id),
+        formatAxisPrice: (value, step) => formatAxisPrice(value, step, series.currency),
+      });
+      this.chart.setData({
+        points: series.points,
+        reference: this.#summary.reference,
+        showReference: tf.id === '1D',
+        xEnd: tf.id === '1D' ? series.session?.end ?? null : null,
+      });
+    }
+    if (!this.chart.isHovering) this.legend.setValues(this.chart.overlayValuesAt());
     this.#renderHeader();
-    this.header.flash(Math.sign(value - previous));
+    this.chartStatus.set('ready');
+  }
+
+  /** Price and change for the range; sets the page's up/down color. */
+  #renderHeader() {
+    this.header.setCurrency(this.#series.currency);
+    this.header.setSummary({
+      value: this.#summary.last.c,
+      change: this.#summary.change,
+      changePct: this.#summary.changePct,
+      label: getTimeframe(this.#series.timeframe).changeLabel,
+    });
+    this.el.dataset.trend = this.#summary.trend;
+  }
+
+  /**
+   * A tick arrived: refresh the chart and header if it changed the series on screen.
+   * @param {import('../../services/marketData/MarketDataService.js').LiveUpdate} update
+   */
+  #onLiveUpdate({ quote, timeframes }) {
+    this.header.setExtended(quote.extended);
+    if (!this.#series || !timeframes.includes(this.#series.timeframe)) return;
+    this.#series = this.marketData.peekSeries(this.symbol, this.#series.timeframe) ?? this.#series;
+    const previous = this.#summary?.last.c;
+    this.#summary = summarizeSeries(this.#series);
+    this.chart.updatePoints(this.#series.points);
+    this.#renderHeader();
+    this.header.flash(Math.sign(this.#summary.last.c - previous));
+    if (!this.chart.isHovering) this.legend.setValues(this.chart.overlayValuesAt());
+  }
+
+  /** Draw the indicators switched on in the Indicators panel. */
+  #applyIndicators() {
+    const specs = indicatorOverlaySpecs(this.store.get('indicators'));
+    this.chart.setOverlays(specs);
+    this.legend.setOverlays(specs);
+    this.legend.setValues(this.chart.overlayValuesAt());
+    this.#loadMacroSeries(specs);
+  }
+
+  /**
+   * Load the economic series (e.g. Global M2) that the active indicators draw. Failures are quiet.
+   * @param {import('../../chart/overlays.js').OverlaySpec[]} [specs] Defaults to the active indicators.
+   */
+  #loadMacroSeries(specs = indicatorOverlaySpecs(this.store.get('indicators'))) {
+    loadMacroSeriesFor(specs, (source, points) => {
+      if (this.#unmounted) return;
+      this.chart.setMacroSeries(source, points);
+      if (!this.chart.isHovering) this.legend.setValues(this.chart.overlayValuesAt());
+    });
   }
 
   /** "Top movers": catalog stocks with the largest absolute change today, from one batched quote request. */
@@ -241,16 +286,18 @@ export class HomePage {
   }
 
   /**
-   * Chart scrub: preview the hovered value, or restore the header.
+   * Chart scrub: preview the hovered bar's price and indicator values, or restore them.
    * @param {{ index: number, point: import('../../services/marketData/seriesUtils.js').Bar } | null} hover
    */
   #onHover(hover) {
-    const series = this.#valueSeries;
-    if (!hover || !series) {
+    if (!hover || !this.#summary) {
       this.header.clearPreview();
+      this.legend.setValues(this.chart.overlayValuesAt());
       return;
     }
-    const change = hover.point.c - series.reference;
-    this.header.preview({ value: hover.point.c, change, changePct: series.reference ? (change / series.reference) * 100 : 0 });
+    const reference = this.#summary.reference;
+    const change = hover.point.c - reference;
+    this.header.preview({ value: hover.point.c, change, changePct: reference ? (change / reference) * 100 : 0 });
+    this.legend.setValues(this.chart.overlayValuesAt(hover.index));
   }
 }

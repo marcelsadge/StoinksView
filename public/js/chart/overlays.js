@@ -1,4 +1,4 @@
-import { OVERLAY_PALETTE } from '../config.js';
+import { INDICATOR_PRESETS, OVERLAY_PALETTE } from '../config.js';
 import { formatPrice, roundPrice } from '../utils/format.js';
 import { bollinger, ema, linearRegression, sma, vwap } from './indicators.js';
 import { isValidColor } from './colors.js';
@@ -16,7 +16,7 @@ import { isValidColor } from './colors.js';
 /** @typedef {import('../services/marketData/seriesUtils.js').Bar} Bar */
 /** @typedef {import('./scales.js').TimeIndex} TimeIndex */
 
-/** @typedef {'indicator' | 'price_line' | 'price_zone' | 'time_zone' | 'marker' | 'trendline' | 'series'} OverlayType */
+/** @typedef {'indicator' | 'price_line' | 'price_zone' | 'time_zone' | 'marker' | 'trendline' | 'series' | 'daily_sma' | 'macro_series'} OverlayType */
 /** @typedef {'sma' | 'ema' | 'bollinger' | 'vwap' | 'linear_regression'} IndicatorKind */
 /** @typedef {'solid' | 'dashed' | 'dotted'} LineStyle */
 
@@ -30,6 +30,9 @@ import { isValidColor } from './colors.js';
  * - `marker`: `time`, `price` (null = that bar's close), `text`, `position`
  * - `trendline`: `t1`, `p1`, `t2`, `p2` (t1 ≤ t2), `extend`
  * - `series`: `points`, `style`
+ * - `daily_sma`: `period` (trading days); drawn from daily closes, see {@link resolveOverlays}
+ * - `macro_series`: `source`, `offsetDays`; an economic series shifted forward in time and scaled
+ *   to fit the price range on screen, see {@link resolveOverlays}
  * @typedef {object} OverlaySpec
  * @property {string} id Unique per symbol, e.g. `o3`.
  * @property {OverlayType} type
@@ -52,7 +55,11 @@ import { isValidColor } from './colors.js';
  * @property {number} [t2]
  * @property {number} [p2]
  * @property {boolean} [extend] Extend the trend line to the chart's right edge.
+ * @property {boolean} [locked] Shown in the legend without a remove button (chart indicators from the Indicators panel).
  * @property {Array<{ t: number, v: number }>} [points]
+ * @property {string} [source] `macro_series`: key of the series, e.g. `global-m2`.
+ * @property {number} [offsetDays] `macro_series`: days the series is shifted later in time.
+ * @property {'usd_compact'} [valueFormat] How the legend shows values (default: as a price).
  */
 
 /**
@@ -81,7 +88,20 @@ import { isValidColor } from './colors.js';
  * @property {number} [p1] `segment`
  * @property {boolean} [extend] `segment`
  * @property {Array<{ i: number, v: number }>} [pts] `path`
+ * @property {number} [opacity] `line`: stroke opacity, 0–1 (default 1).
+ * @property {number} [width] `line`: stroke width in CSS pixels (default 1.6).
+ * @property {(number | null)[]} [rawValues] `line`: the series' own values when `values` were
+ *   rescaled to fit the price axis (legend and hover show these).
  */
+
+/** Indicator moving averages are drawn faint and thin so the price line stays the focus. */
+const DAILY_SMA_OPACITY = 0.75;
+const DAILY_SMA_WIDTH = 1.3;
+/** Economic series (e.g. Global M2) are drawn a little bolder than the moving averages. */
+const MACRO_WIDTH = 1.8;
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** @type {(t: number) => number} Midnight UTC of the day `t` falls on. */
+const startOfUtcDay = (t) => t - (((t % DAY_MS) + DAY_MS) % DAY_MS);
 
 /** @type {IndicatorKind[]} */
 export const INDICATOR_KINDS = ['sma', 'ema', 'bollinger', 'vwap', 'linear_regression'];
@@ -280,21 +300,122 @@ export function createOverlaySpec(type, params, { points, existing }) {
  * @param {OverlaySpec[]} specs
  * @param {Bar[]} points Visible bars.
  * @param {TimeIndex} timeIndex Maps spec times to bar indexes.
+ * @param {Bar[]} [daily=[]] Daily bars, oldest first, that `daily_sma` overlays average over (they
+ *   can reach back further than the visible bars). Without them those overlays draw nothing.
+ * @param {Map<string, Array<{ t: number, v: number }>>} [macro=new Map()] Economic series by source,
+ *   for `macro_series` overlays. Without its series such an overlay draws nothing.
  * @returns {ResolvedOverlay[]}
  */
-export function resolveOverlays(specs, points, timeIndex) {
+export function resolveOverlays(specs, points, timeIndex, daily = [], macro = new Map()) {
   if (!points.length) return [];
   const closes = points.map((p) => p.c);
   const resolved = [];
   for (const spec of specs) {
     try {
-      const primitive = resolveOne(spec, points, closes, timeIndex);
+      let primitive;
+      if (spec.type === 'daily_sma') {
+        primitive = {
+          id: spec.id,
+          color: spec.color,
+          label: spec.label,
+          kind: 'line',
+          values: dailyAverageAt(points, daily, spec.period),
+          opacity: DAILY_SMA_OPACITY,
+          width: DAILY_SMA_WIDTH,
+        };
+      } else if (spec.type === 'macro_series') {
+        const series = macro.get(spec.source);
+        if (!series?.length) continue;
+        const rawValues = shiftedSeriesAt(points, series, (spec.offsetDays ?? 0) * DAY_MS);
+        primitive = {
+          id: spec.id,
+          color: spec.color,
+          label: spec.label,
+          kind: 'line',
+          values: fitToRange(rawValues, closes),
+          rawValues,
+          width: MACRO_WIDTH,
+        };
+      } else {
+        primitive = resolveOne(spec, points, closes, timeIndex);
+      }
       if (primitive) resolved.push(primitive);
     } catch (error) {
       console.warn('[overlays] Could not resolve overlay', spec, error);
     }
   }
   return resolved;
+}
+
+/**
+ * A moving average of daily closes, sampled at each visible bar: every bar gets the average as of
+ * the last daily close before the next bar starts. So intraday bars show that day's average, and a
+ * weekly or monthly bar shows the average at the end of its week or month.
+ * @param {Bar[]} points Visible bars, oldest first.
+ * @param {Bar[]} daily Daily bars, oldest first.
+ * @param {number} period Trading days averaged.
+ * @returns {(number | null)[]} One value per visible bar; null where there isn't enough history.
+ */
+function dailyAverageAt(points, daily, period) {
+  const averages = sma(daily.map((d) => d.c), period);
+  const out = new Array(points.length).fill(null);
+  let j = -1; // last daily bar at or before the current cutoff
+  for (let i = 0; i < points.length; i++) {
+    const cutoff = i + 1 < points.length ? points[i + 1].t - 1 : Infinity;
+    while (j + 1 < daily.length && daily[j + 1].t <= cutoff) j++;
+    if (j >= 0) out[i] = averages[j];
+  }
+  return out;
+}
+
+/**
+ * An economic series shifted `offsetMs` later, sampled at each visible bar like
+ * {@link dailyAverageAt}: each bar gets the last observation before the next bar starts, so a daily
+ * chart shows every day's value and a weekly or monthly bar shows the value at its end. The last
+ * bar takes the value as of now (not the shifted series' future end).
+ * @param {Bar[]} points Visible bars, oldest first.
+ * @param {Array<{ t: number, v: number }>} series Oldest first.
+ * @param {number} offsetMs How far to shift the series forward in time.
+ * @returns {(number | null)[]} One value per visible bar; null before the shifted series starts.
+ */
+function shiftedSeriesAt(points, series, offsetMs) {
+  const out = new Array(points.length).fill(null);
+  let j = -1; // last observation at or before the current cutoff, once shifted
+  for (let i = 0; i < points.length; i++) {
+    // Up to the end of the day before the next bar (the series is stamped at UTC midnight), but at
+    // least the bar's own time, so intraday bars still see their own day.
+    const cutoff = i + 1 < points.length ? Math.max(points[i].t, startOfUtcDay(points[i + 1].t) - 1) : Math.max(points[i].t, Date.now());
+    while (j + 1 < series.length && series[j + 1].t + offsetMs <= cutoff) j++;
+    if (j >= 0) out[i] = series[j].v;
+  }
+  return out;
+}
+
+/**
+ * Linearly map values onto the price range of the visible closes, so a series in other units
+ * (e.g. trillions of dollars) can share the price axis: its low lines up with the lowest close and
+ * its high with the highest. A series that's flat on screen is drawn through the middle.
+ * @param {(number | null)[]} values
+ * @param {number[]} closes
+ * @returns {(number | null)[]}
+ */
+function fitToRange(values, closes) {
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const v of values) {
+    if (v == null) continue;
+    lo = Math.min(lo, v);
+    hi = Math.max(hi, v);
+  }
+  const priceLo = Math.min(...closes);
+  const priceHi = Math.max(...closes);
+  if (!Number.isFinite(lo)) return values;
+  const flat = hi - lo <= Math.abs(hi) * 1e-6;
+  return values.map((v) => {
+    if (v == null) return null;
+    if (flat) return (priceLo + priceHi) / 2;
+    return priceLo + ((v - lo) / (hi - lo)) * (priceHi - priceLo);
+  });
 }
 
 /**
@@ -448,6 +569,8 @@ export function describeOverlay(spec) {
 export function overlayTitle(spec) {
   switch (spec.type) {
     case 'indicator':
+    case 'daily_sma':
+    case 'macro_series':
       return spec.label;
     case 'price_line':
       return spec.label ? `${spec.label} (${formatPrice(spec.price)})` : `Line at ${formatPrice(spec.price)}`;
@@ -464,4 +587,36 @@ export function overlayTitle(spec) {
     default:
       return spec.type;
   }
+}
+
+/**
+ * Overlays for the indicators switched on in the Indicators panel: one locked `daily_sma` line per
+ * moving average, or one `macro_series` line per economic series. Ids start with `ind-`, so they
+ * never clash with user or AI overlays (`o1`, `o2`…).
+ * @param {string[]} activeIds Ids of the indicator presets that are on.
+ * @returns {OverlaySpec[]}
+ */
+export function indicatorOverlaySpecs(activeIds) {
+  return INDICATOR_PRESETS.filter((preset) => activeIds.includes(preset.id)).flatMap((preset) => {
+    if (preset.type === 'macro_series') {
+      return preset.lines.map(({ label, color }) => ({
+        id: `ind-${preset.id}`,
+        type: 'macro_series',
+        source: preset.source,
+        offsetDays: preset.offsetDays ?? 0,
+        valueFormat: 'usd_compact',
+        color,
+        label,
+        locked: true,
+      }));
+    }
+    return preset.lines.map(({ period, color }) => ({
+      id: `ind-${preset.id}-${period}`,
+      type: 'daily_sma',
+      period,
+      color,
+      label: `${period}D MA`,
+      locked: true,
+    }));
+  });
 }

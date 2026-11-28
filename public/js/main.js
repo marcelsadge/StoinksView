@@ -7,6 +7,7 @@ import {
   DEFAULT_CHART_OPTIONS,
   DEFAULT_MARKET_DATA_MODE,
   DEFAULT_TIMEFRAME,
+  INDICATOR_IDS,
   MARKET_DATA_MODES,
   TIMEFRAME_IDS,
 } from './config.js';
@@ -19,6 +20,7 @@ import { PortfolioService } from './services/PortfolioService.js';
 import { WatchlistService } from './services/WatchlistService.js';
 import { ChartController } from './chart/ChartController.js';
 import { PageHost } from './ui/PageHost.js';
+import { IndicatorsSidebar } from './ui/components/IndicatorsSidebar.js';
 import { Navbar } from './ui/components/Navbar.js';
 import { HomePage } from './ui/pages/HomePage.js';
 import { StockPage } from './ui/pages/StockPage.js';
@@ -37,11 +39,12 @@ import { AISidebar } from './ai/sidebar/AISidebar.js';
  * @property {import('./config.js').ChartType} chartType
  * @property {import('./config.js').ChartOptions} chartOptions
  * @property {Record<string, import('./chart/overlays.js').OverlaySpec[]>} overlays Overlays per symbol.
+ * @property {string[]} indicators Ids of the chart indicators switched on in the Indicators panel.
  * @property {import('./config.js').MarketDataMode} marketDataMode Real or simulated prices.
  */
 
 /** State keys saved to localStorage (`stoinks:app-state`) whenever they change. */
-const PERSISTED_KEYS = ['timeframe', 'chartType', 'chartOptions', 'overlays', 'marketDataMode'];
+const PERSISTED_KEYS = ['timeframe', 'chartType', 'chartOptions', 'overlays', 'indicators', 'marketDataMode'];
 
 /**
  * Saved state, validated, with defaults for anything missing or unknown. The route always starts
@@ -56,6 +59,7 @@ function loadInitialState() {
     chartType: CHART_TYPES.includes(saved.chartType) ? saved.chartType : 'line',
     chartOptions: { ...DEFAULT_CHART_OPTIONS, ...(saved.chartOptions ?? {}) },
     overlays: saved.overlays && typeof saved.overlays === 'object' ? saved.overlays : {},
+    indicators: Array.isArray(saved.indicators) ? saved.indicators.filter((id) => INDICATOR_IDS.includes(id)) : [],
     // Older versions had an "auto" mode that silently fell back to simulated prices; it's now "live".
     marketDataMode: MARKET_DATA_MODES.includes(saved.marketDataMode) ? saved.marketDataMode : DEFAULT_MARKET_DATA_MODE,
   };
@@ -95,7 +99,10 @@ async function bootstrap() {
   const sidebar = new AISidebar({ root: document.getElementById('ai-sidebar'), session, settings: aiSettings, store, serverCaps });
   sidebar.mount();
 
-  new Navbar({ root: document.getElementById('navbar'), store, router, portfolio, marketData, serverCaps, sidebar }).mount();
+  const indicatorsPanel = new IndicatorsSidebar({ root: document.getElementById('indicators-sidebar'), store });
+  indicatorsPanel.mount();
+
+  new Navbar({ root: document.getElementById('navbar'), store, router, marketData, serverCaps, sidebar, indicatorsPanel }).mount();
 
   const deps = { store, router, marketData, portfolio, watchlist, controller };
   const pages = new PageHost(document.getElementById('page-root'), (route) =>

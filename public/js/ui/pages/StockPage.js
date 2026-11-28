@@ -1,8 +1,10 @@
 import { h, setTrendClass } from '../dom.js';
-import { REFRESH_INTERVAL_MS, getTimeframe } from '../../config.js';
+import { MOVING_AVERAGE_TIMEFRAME, REFRESH_INTERVAL_MS, getTimeframe } from '../../config.js';
 import { getTicker } from '../../data/tickers.js';
 import { StockChart } from '../../chart/StockChart.js';
+import { indicatorOverlaySpecs } from '../../chart/overlays.js';
 import { summarizeSeries } from '../../services/marketData/seriesUtils.js';
+import { loadMacroSeriesFor } from '../../services/macroData.js';
 import {
   formatAxisPrice,
   formatAxisTime,
@@ -17,7 +19,7 @@ import { TimeframeBar } from '../components/TimeframeBar.js';
 import { ChartControls } from '../components/ChartControls.js';
 import { ChartStatus } from '../components/ChartStatus.js';
 import { OverlayLegend } from '../components/OverlayLegend.js';
-import { OrderPanel } from '../components/OrderPanel.js';
+import { MovingAveragesPanel } from '../components/MovingAveragesPanel.js';
 
 /** @typedef {import('../../services/marketData/seriesUtils.js').Series} Series */
 /** @typedef {import('../../services/marketData/seriesUtils.js').SeriesSummary} SeriesSummary */
@@ -33,7 +35,7 @@ const STAT_LABELS = ['Open', 'High today', 'Low today', 'Previous close', 'Volum
 /**
  * Stock detail page (#/stocks/:symbol). The chart only appears once real bars have loaded: until
  * then it shows a skeleton, and on failure an error with Retry. Real-time ticks then update the
- * price, the chart's newest bar, the stats and the order card in place. Everything the chart shows
+ * price, the chart's newest bar, the stats and the moving averages in place. Everything the chart shows
  * comes from the store, so changes made by the AI assistant (through ChartController) appear here.
  */
 export class StockPage {
@@ -54,6 +56,8 @@ export class StockPage {
   #stats = null;
   /** Other timeframes are prefetched once, after the first successful load. */
   #prefetched = false;
+  /** Set by unmount, so late responses don't touch the destroyed chart. */
+  #unmounted = false;
   /** The latest background refresh failed (older data is still showing). */
   #refreshFailed = false;
 
@@ -110,7 +114,7 @@ export class StockPage {
     this.notFound = h('div', { class: 'page-message', hidden: true });
     this.positionSection = h('section', { class: 'section', hidden: true });
     this.statsGrid = h('div', { class: 'stats-grid' });
-    this.orderPanel = new OrderPanel({ symbol: this.symbol, portfolio: this.portfolio });
+    this.movingAverages = new MovingAveragesPanel({ symbol: this.symbol, marketData: this.marketData });
     this.watchButton = h('button', { class: 'btn btn--outline btn--block', type: 'button', onclick: () => this.watchlist.toggle(this.symbol) });
 
     this.el = h(
@@ -125,9 +129,9 @@ export class StockPage {
         this.positionSection,
         this.#aboutSection(),
         h('section', { class: 'section' }, h('h2', { class: 'section__title' }, 'Key statistics'), this.statsGrid),
-        h('p', { class: 'page-disclaimer' }, 'Market data from Yahoo Finance; real-time where available. StoinksView is a paper-trading demo, and nothing here is financial advice.'),
+        h('p', { class: 'page-disclaimer' }, 'Market data from Yahoo Finance; real-time where available. StoinksView is for analysis only, and nothing here is financial advice.'),
       ),
-      h('aside', { class: 'page__side' }, h('div', { class: 'side-stack' }, this.orderPanel.el, this.watchButton)),
+      h('aside', { class: 'page__side' }, h('div', { class: 'side-stack' }, this.movingAverages.el, this.watchButton)),
     );
     root.append(this.el);
 
@@ -146,6 +150,7 @@ export class StockPage {
       this.store.watch('chartType', () => this.#applyChartSettings()),
       this.store.watch('chartOptions', () => this.#applyChartSettings()),
       this.store.watch('overlays', () => this.#applyOverlays()),
+      this.store.watch('indicators', () => this.#applyOverlays()),
       this.portfolio.on('change', () => this.#renderPosition()),
       this.watchlist.on('change', () => this.#syncWatchButton()),
       this.marketData.watch([this.symbol], (update) => this.#onLiveUpdate(update)),
@@ -154,20 +159,26 @@ export class StockPage {
 
     this.#loadSeries();
     this.#loadQuoteAndStats();
+    this.movingAverages.load();
+    this.#loadDailyHistory();
     this.#timer = window.setInterval(() => {
       if (document.hidden) return;
       this.#loadSeries({ background: true });
       this.#loadQuoteAndStats();
+      this.movingAverages.load();
+      this.#loadDailyHistory();
+      this.#loadMacroSeries();
     }, REFRESH_INTERVAL_MS);
   }
 
   /** Stop the refresh timer, cancel requests and unsubscribe. */
   unmount() {
+    this.#unmounted = true;
     window.clearInterval(this.#timer);
     this.#abort?.abort();
     for (const off of this.#offs) off();
     this.chart.destroy();
-    this.orderPanel.destroy();
+    this.movingAverages.destroy();
   }
 
   // ---- loading -----------------------------------------------------------------------------
@@ -209,7 +220,7 @@ export class StockPage {
     }
   }
 
-  /** Load the quote (order card, position, extended hours) and the key statistics. Failures are quiet. */
+  /** Load the quote (moving averages, position, extended hours) and the key statistics. Failures are quiet. */
   async #loadQuoteAndStats() {
     try {
       this.#applyQuote(await this.marketData.getQuote(this.symbol));
@@ -221,6 +232,21 @@ export class StockPage {
       this.#renderStats(this.#stats);
     } catch {
       if (!this.#stats) this.#renderStats(null);
+    }
+  }
+
+  /**
+   * Load the daily history the chart's moving-average indicators average over (shared with the
+   * moving averages card through the market data cache). Failures are quiet: the lines just don't draw.
+   */
+  async #loadDailyHistory() {
+    try {
+      const daily = await this.marketData.getSeries(this.symbol, MOVING_AVERAGE_TIMEFRAME.id, { priority: 'low' });
+      if (this.#unmounted) return;
+      this.chart.setDailyHistory(daily.points);
+      if (!this.chart.isHovering) this.legend.setValues(this.chart.overlayValuesAt());
+    } catch {
+      // indicators stay hidden until a later refresh succeeds
     }
   }
 
@@ -321,13 +347,13 @@ export class StockPage {
   }
 
   /**
-   * Order card price, extended-hours line and position card.
+   * Moving-average comparison price, extended-hours line and position card.
    * @param {Quote | null} quote
    */
   #applyQuote(quote) {
     if (!quote) return;
     this.#quote = quote;
-    this.orderPanel.setPrice(quote.price);
+    this.movingAverages.setPrice(quote.price);
     this.header.setExtended(quote.extended);
     this.#renderPosition();
   }
@@ -363,12 +389,25 @@ export class StockPage {
     if (this.#series && this.#summary) this.#renderSeries();
   }
 
-  /** Show this symbol's overlays from the store on the chart and in the legend. */
+  /** Show this symbol's overlays and the active indicators on the chart and in the legend. */
   #applyOverlays() {
-    const specs = this.controller.overlaysFor(this.symbol);
+    const specs = [...this.controller.overlaysFor(this.symbol), ...indicatorOverlaySpecs(this.store.get('indicators'))];
     this.chart.setOverlays(specs);
     this.legend.setOverlays(specs);
     this.legend.setValues(this.chart.overlayValuesAt());
+    this.#loadMacroSeries(specs);
+  }
+
+  /**
+   * Load the economic series (e.g. Global M2) that the active indicators draw. Failures are quiet.
+   * @param {import('../../chart/overlays.js').OverlaySpec[]} [specs] Defaults to the active indicators.
+   */
+  #loadMacroSeries(specs = indicatorOverlaySpecs(this.store.get('indicators'))) {
+    loadMacroSeriesFor(specs, (source, points) => {
+      if (this.#unmounted) return;
+      this.chart.setMacroSeries(source, points);
+      if (!this.chart.isHovering) this.legend.setValues(this.chart.overlayValuesAt());
+    });
   }
 
   /**

@@ -1,10 +1,14 @@
 import { sendJson } from './httpUtils.js';
 import { getChart, getQuotes } from './yahooFinance.js';
+import { getGlobalM2 } from './globalM2.js';
+import { getTradingViewChart, getTradingViewQuotes, isTradingViewSymbol } from './tradingViewMarket.js';
 
 /**
- * Market data routes (data from Yahoo Finance via yahooFinance.js):
+ * Market data routes (data from Yahoo Finance via yahooFinance.js; Treasury yields and the US
+ * interest rate from TradingView via tradingViewMarket.js, in the same response shapes):
  *   GET /api/market/chart/:symbol?range=1d&interval=5m   → bars + quote fields for one symbol
  *   GET /api/market/quotes?symbols=AAPL,MSFT&range=1d     → quotes + sparkline closes for many symbols
+ *   GET /api/macro/global-m2                              → daily Global M2 in USD (TradingView + Yahoo FX)
  */
 const VALID_RANGES = new Set(['1d', '5d', '1mo', '3mo', '6mo', 'ytd', '1y', '2y', '5y', '10y', 'max']);
 const VALID_INTERVALS = new Set(['1m', '2m', '5m', '15m', '30m', '60m', '90m', '1h', '1d', '5d', '1wk', '1mo', '3mo']);
@@ -56,7 +60,8 @@ export async function handleChart(req, res, url) {
   if (!params) return sendJson(res, 400, { error: 'Invalid range or interval' });
 
   try {
-    sendJson(res, 200, await getChart(symbol, params.range, params.interval));
+    const load = isTradingViewSymbol(symbol) ? getTradingViewChart : getChart;
+    sendJson(res, 200, await load(symbol, params.range, params.interval));
   } catch (error) {
     sendUpstreamError(res, error);
   }
@@ -82,7 +87,36 @@ export async function handleQuotes(req, res, url) {
   if (!params) return sendJson(res, 400, { error: 'Invalid range or interval' });
 
   try {
-    sendJson(res, 200, await getQuotes(symbols, params.range, params.interval));
+    const tradingView = symbols.filter(isTradingViewSymbol);
+    const yahoo = symbols.filter((s) => !isTradingViewSymbol(s));
+    const [fromYahoo, fromTradingView] = await Promise.all([
+      yahoo.length ? getQuotes(yahoo, params.range, params.interval) : { quotes: {}, missing: [], failed: {} },
+      tradingView.length ? getTradingViewQuotes(tradingView, params.range, params.interval) : { quotes: {}, missing: [], failed: {} },
+    ]);
+    const result = {
+      quotes: { ...fromYahoo.quotes, ...fromTradingView.quotes },
+      missing: [...fromYahoo.missing, ...fromTradingView.missing],
+      failed: { ...fromYahoo.failed, ...fromTradingView.failed },
+    };
+    if (!Object.keys(result.quotes).length && Object.keys(result.failed).length) {
+      return sendUpstreamError(res, new Error(Object.values(result.failed)[0]));
+    }
+    sendJson(res, 200, result);
+  } catch (error) {
+    sendUpstreamError(res, error);
+  }
+}
+
+/**
+ * `GET /api/macro/global-m2` → monthly Global M2 totals in US dollars (see globalM2.js).
+ * @param {IncomingMessage} req
+ * @param {ServerResponse} res
+ * @returns {Promise<void>}
+ */
+export async function handleGlobalM2(req, res) {
+  if (req.method !== 'GET') return sendJson(res, 405, { error: 'Method not allowed' });
+  try {
+    sendJson(res, 200, await getGlobalM2());
   } catch (error) {
     sendUpstreamError(res, error);
   }

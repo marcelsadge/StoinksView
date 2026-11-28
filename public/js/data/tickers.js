@@ -10,7 +10,8 @@ import { hashString } from '../utils/random.js';
  * @typedef {object} TickerInfo
  * @property {string} name Short display name, e.g. "Apple".
  * @property {string} legalName Full company name, e.g. "Apple Inc.".
- * @property {'stock' | 'etf'} kind Instrument type.
+ * @property {'stock' | 'etf' | 'rate'} kind Instrument type. `rate` = a yield or interest rate quoted
+ *   in percent, served from TradingView by the server (see server/tradingViewMarket.js).
  * @property {string | null} sector
  * @property {string | null} headquarters
  * @property {number | null} founded Year founded.
@@ -195,6 +196,67 @@ export const TICKERS = {
     dailyVol: 0.012,
     avgVolume: 40e6,
     description: 'Invesco QQQ Trust tracks the Nasdaq-100 index of the largest non-financial companies listed on the Nasdaq.',
+  },
+  US02Y: {
+    name: 'US 2Y Yield',
+    legalName: 'US 2-Year Treasury Yield',
+    kind: 'rate',
+    sector: null,
+    headquarters: null,
+    founded: null,
+    basePrice: 4.7,
+    dailyVol: 0.012,
+    avgVolume: 0,
+    description: 'Yield on the 2-year US Treasury note, in percent (TradingView TVC:US02Y). Closely tracks where the market expects the Federal Reserve to set rates.',
+  },
+  US05Y: {
+    name: 'US 5Y Yield',
+    legalName: 'US 5-Year Treasury Yield',
+    kind: 'rate',
+    sector: null,
+    headquarters: null,
+    founded: null,
+    basePrice: 4.75,
+    dailyVol: 0.012,
+    avgVolume: 0,
+    description: 'Yield on the 5-year US Treasury note, in percent (TradingView TVC:US05Y).',
+  },
+  US10Y: {
+    name: 'US 10Y Yield',
+    legalName: 'US 10-Year Treasury Yield',
+    kind: 'rate',
+    sector: null,
+    headquarters: null,
+    founded: null,
+    basePrice: 4.9,
+    dailyVol: 0.01,
+    avgVolume: 0,
+    description: 'Yield on the 10-year US Treasury note, in percent (TradingView TVC:US10Y). The benchmark for mortgage rates and long-term borrowing costs.',
+  },
+  US30Y: {
+    name: 'US 30Y Yield',
+    legalName: 'US 30-Year Treasury Yield',
+    kind: 'rate',
+    sector: null,
+    headquarters: null,
+    founded: null,
+    basePrice: 5.3,
+    dailyVol: 0.009,
+    avgVolume: 0,
+    description: 'Yield on the 30-year US Treasury bond, in percent (TradingView TVC:US30Y).',
+  },
+  USINTR: {
+    name: 'US Interest Rate',
+    legalName: 'US Interest Rate',
+    kind: 'rate',
+    sector: null,
+    headquarters: null,
+    founded: null,
+    basePrice: 4,
+    dailyVol: 0.0001,
+    dailyDrift: 0,
+    avgVolume: 0,
+    description: 'The Federal Reserve’s policy interest rate, in percent (TradingView ECONOMICS:USINTR). It changes only at Fed announcements, so it’s drawn as a flat line between them.',
   },
 };
 

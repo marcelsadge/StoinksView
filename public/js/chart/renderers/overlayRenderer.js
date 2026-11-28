@@ -56,7 +56,7 @@ export function drawOverlayForeground(env, overlays) {
   for (const o of overlays) {
     switch (o.kind) {
       case 'line':
-        strokeValues(env, o.values, o.color, 1.6, o.dash ?? []);
+        strokeValues(env, o.values, o.opacity == null ? o.color : toRgba(o.color, o.opacity), o.width ?? 1.6, o.dash ?? []);
         break;
       case 'band':
         strokeValues(env, o.upper, o.color, 1.2, []);

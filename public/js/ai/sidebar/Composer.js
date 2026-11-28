@@ -113,7 +113,7 @@ export class Composer {
     const s = this.settings.get();
     const route = this.store.get('route');
     const onStock = route?.name === 'stock';
-    const target = onStock ? `${route.symbol} · ${this.store.get('timeframe')}` : 'Portfolio';
+    const target = onStock ? `${route.symbol} · ${this.store.get('timeframe')}` : 'Home';
     this.textarea.placeholder = onStock ? `Ask to change the ${route.symbol} chart…` : 'Ask about a stock, e.g. "open TSLA with a 50-day SMA"…';
 
     this.contextChip.replaceChildren(
