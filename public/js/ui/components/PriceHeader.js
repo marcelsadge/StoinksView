@@ -4,7 +4,7 @@ import { formatChange, formatPrice } from '../../utils/format.js';
 /**
  * Numbers shown in the header.
  * @typedef {object} PriceSummary
- * @property {number} value Price or portfolio value (NaN shows "—").
+ * @property {number} value Price (NaN shows "—").
  * @property {number} change Change from the baseline.
  * @property {number} changePct Change in percent.
  * @property {string} label e.g. "Today" or "Past year".
@@ -25,8 +25,9 @@ export class PriceHeader {
   /**
    * @param {object} [options]
    * @param {string} [options.title=''] Company name above the price; hidden when empty.
+   * @param {HTMLElement | null} [options.titleAccessory=null] Shown at the right end of the title's row (e.g. a symbol toggle).
    */
-  constructor({ title = '' } = {}) {
+  constructor({ title = '', titleAccessory = null } = {}) {
     this.titleEl = h('h1', { class: 'price-header__title', hidden: !title }, title);
     this.valueEl = h('div', { class: 'price-header__value' }, ' ');
     this.changeEl = h('span', { class: 'price-header__change' });
@@ -35,7 +36,7 @@ export class PriceHeader {
     this.el = h(
       'section',
       { class: 'price-header' },
-      this.titleEl,
+      titleAccessory ? h('div', { class: 'price-header__title-row' }, this.titleEl, titleAccessory) : this.titleEl,
       this.valueEl,
       h('div', { class: 'price-header__change-row' }, this.changeEl, this.labelEl),
       this.extendedEl,

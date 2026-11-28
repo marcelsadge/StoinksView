@@ -19,7 +19,7 @@ export function buildSystemPrompt({ context, toolMode, tools }) {
     '- Times are ISO 8601 in UTC (e.g. 2026-11-24 or 2026-11-24T15:30Z). Prices are in the chart currency.',
     '- Overlay ids (o1, o2, …) come from tool results and get_chart_state; use them with remove_overlay.',
     '- After acting, reply briefly (1–3 sentences) summarizing what changed. Use Markdown sparingly.',
-    '- Prices are real market data (Yahoo Finance) unless the chart context says they are simulated. Trading here is paper trading: never present output as personalized financial advice.',
+    '- Prices are real market data (Yahoo Finance) unless the chart context says they are simulated. StoinksView is for chart analysis only (there is no trading): never present output as personalized financial advice.',
   ];
 
   if (context) lines.push('', '## Current chart', context);

@@ -21,8 +21,9 @@ export class ChartControls {
    * @param {ChartOptions} options.options Current display options.
    * @param {(type: ChartType) => void} options.onTypeChange
    * @param {(patch: Partial<ChartOptions>) => void} options.onOptionsChange Called with the one toggled option.
+   * @param {Array<keyof ChartOptions>} [options.toggles] Which toggles to show (default: all).
    */
-  constructor({ type, options, onTypeChange, onOptionsChange }) {
+  constructor({ type, options, onTypeChange, onOptionsChange, toggles: shown }) {
     this.typeButtons = new Map();
     this.toggleButtons = new Map();
     const types = h(
@@ -34,7 +35,7 @@ export class ChartControls {
         return button;
       }),
     );
-    const toggles = TOGGLES.map(({ key, label }) => {
+    const toggles = TOGGLES.filter(({ key }) => !shown || shown.includes(key)).map(({ key, label }) => {
       const button = h(
         'button',
         { class: 'chip-toggle', type: 'button', onclick: () => onOptionsChange({ [key]: !this.options[key] }) },

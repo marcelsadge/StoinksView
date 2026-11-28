@@ -10,8 +10,9 @@ import { hashString } from '../utils/random.js';
  * @typedef {object} TickerInfo
  * @property {string} name Short display name, e.g. "Apple".
  * @property {string} legalName Full company name, e.g. "Apple Inc.".
- * @property {'stock' | 'etf' | 'rate'} kind Instrument type. `rate` = a yield or interest rate quoted
- *   in percent, served from TradingView by the server (see server/tradingViewMarket.js).
+ * @property {'stock' | 'etf' | 'rate' | 'crypto'} kind Instrument type. `rate` = a yield or interest
+ *   rate quoted in percent, and `crypto` = a cryptocurrency in US dollars; both are served from
+ *   TradingView by the server (see server/tradingViewMarket.js).
  * @property {string | null} sector
  * @property {string | null} headquarters
  * @property {number | null} founded Year founded.
@@ -257,6 +258,18 @@ export const TICKERS = {
     dailyDrift: 0,
     avgVolume: 0,
     description: 'The Federal Reserve’s policy interest rate, in percent (TradingView ECONOMICS:USINTR). It changes only at Fed announcements, so it’s drawn as a flat line between them.',
+  },
+  BTCUSD: {
+    name: 'Bitcoin',
+    legalName: 'Bitcoin / US Dollar',
+    kind: 'crypto',
+    sector: 'Cryptocurrency',
+    headquarters: null,
+    founded: 2009,
+    basePrice: 60000,
+    dailyVol: 0.03,
+    avgVolume: 15000,
+    description: 'Bitcoin priced in US dollars (TradingView COINBASE:BTCUSD). It trades around the clock, so the 1D chart shows the last 24 hours.',
   },
 };
 
