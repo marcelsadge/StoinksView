@@ -5,11 +5,20 @@ import { INDICATOR_KINDS, LINE_STYLES } from '../../chart/overlays.js';
  * The chart tools exposed to the model. Each tool is a thin, well-described wrapper around a
  * ChartController method; descriptions matter because they are all the model knows about them.
  */
+
+/** Description shared by every time argument. */
 const TIME_HINT = 'ISO 8601 UTC time (e.g. "2026-11-24" or "2026-11-24T15:30Z") or one of: first, last, high, low';
+/** Shared JSON Schema fragments for common optional arguments. */
 const color = { type: 'string', description: 'Optional CSS color, e.g. "#4FC3F7" or "orange".' };
 const label = { type: 'string', description: 'Optional short label shown on the chart.' };
 const style = { type: 'string', enum: LINE_STYLES, description: 'Line style (default dashed for levels, solid for series).' };
 
+/**
+ * Register the 15 chart tools: two read-only (`get_chart_state`, `get_price_data`), four for
+ * navigation and display, seven that add overlays, and two that remove them.
+ * @param {import('./ToolRegistry.js').ToolRegistry} registry Registry to add the tools to.
+ * @param {import('../../chart/ChartController.js').ChartController} controller Carries out every tool.
+ */
 export function registerChartTools(registry, controller) {
   registry
     .register({

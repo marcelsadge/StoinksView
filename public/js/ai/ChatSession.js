@@ -5,6 +5,14 @@ import { extractToolCalls, splitThinking, stripToolMarkup } from './toolCallPars
 import { parseArguments } from './tools/ToolRegistry.js';
 import { abortError } from './providers/BaseProvider.js';
 
+/** @typedef {import('./providers/BaseProvider.js').BaseProvider} BaseProvider */
+/** @typedef {import('./providers/BaseProvider.js').ChatMessage} ChatMessage */
+/** @typedef {import('./providers/BaseProvider.js').ToolCall} ToolCall */
+/** @typedef {import('./tools/ToolRegistry.js').ToolRegistry} ToolRegistry */
+/** @typedef {import('./tools/ToolRegistry.js').ToolResult} ToolResult */
+/** @typedef {import('./aiSettings.js').AISettingsValues} AISettingsValues */
+/** @typedef {import('../chart/ChartController.js').ChartController} ChartController */
+
 /**
  * The agent loop behind the sidebar. Independent of the DOM: the UI listens to events.
  *
@@ -19,20 +27,33 @@ import { abortError } from './providers/BaseProvider.js';
  *   'notice' {text} · 'error' {message}
  */
 export class ChatSession extends EventEmitter {
+  /** @type {AbortController | null} Cancels the running turn. */
   #abort = null;
+  /** @type {Map<string, { resolve: (approved: boolean) => void }>} Tool calls waiting for Apply/Reject, by call id. */
   #approvals = new Map();
+  /** True while a turn is being cancelled by {@link ChatSession#reset}, so it ends without a notice. */
   #quiet = false;
 
+  /**
+   * @param {object} deps
+   * @param {ToolRegistry} deps.tools Tools offered to the model.
+   * @param {ChartController} deps.controller Supplies the live chart context for the system prompt.
+   * @param {() => AISettingsValues} deps.getSettings Read at the start of every message.
+   * @param {(settings: AISettingsValues) => BaseProvider} deps.createProvider Builds the provider for a message.
+   */
   constructor({ tools, controller, getSettings, createProvider }) {
     super();
     this.tools = tools;
     this.controller = controller;
     this.getSettings = getSettings;
     this.createProvider = createProvider;
-    this.history = []; // OpenAI-format messages, excluding the system prompt
+    /** @type {ChatMessage[]} OpenAI-format messages, excluding the system prompt. */
+    this.history = [];
+    /** True while a message is being processed. */
     this.busy = false;
   }
 
+  /** Start a new chat: cancel any running turn silently and clear the history. Emits `reset`. */
   reset() {
     this.#quiet = this.busy; // a turn cancelled by "New chat" ends silently
     this.stop();
@@ -40,12 +61,18 @@ export class ChatSession extends EventEmitter {
     this.emit('reset');
   }
 
+  /** Cancel the running turn; pending approvals count as rejected. The turn ends with a "Stopped." notice. */
   stop() {
     this.#abort?.abort();
     for (const { resolve } of this.#approvals.values()) resolve(false);
     this.#approvals.clear();
   }
 
+  /**
+   * Answer a tool call that is waiting for approval (no-op if it isn't waiting).
+   * @param {string} callId Id from the `tool:start` event.
+   * @param {boolean} approved Apply (true) or Reject (false).
+   */
   respondToApproval(callId, approved) {
     const pending = this.#approvals.get(callId);
     if (!pending) return;
@@ -53,6 +80,13 @@ export class ChatSession extends EventEmitter {
     pending.resolve(Boolean(approved));
   }
 
+  /**
+   * Send a user message and run the agent loop until the model answers without tool calls, the
+   * step limit is reached, or the turn is stopped. Ignored while busy or for blank text.
+   * Never rejects: failures are reported with `error` or `notice` events.
+   * @param {string} text
+   * @returns {Promise<void>} Resolves when the turn is over.
+   */
   async send(text) {
     const content = String(text ?? '').trim();
     if (!content || this.busy) return;
@@ -154,6 +188,14 @@ export class ChatSession extends EventEmitter {
     }
   }
 
+  /**
+   * Run one tool call, first waiting for Apply/Reject when it changes the chart and approval mode is `ask`.
+   * @param {ToolCall} call
+   * @param {AISettingsValues} settings
+   * @param {AbortSignal} signal
+   * @returns {Promise<ToolResult>} A rejection becomes `{ ok: false, error }` so the model learns about it.
+   * @throws {DOMException} AbortError if the turn was stopped while waiting for approval.
+   */
   async #runTool(call, settings, signal) {
     const tool = this.tools.get(call.name);
     let args = {};
@@ -181,6 +223,7 @@ export class ChatSession extends EventEmitter {
     return outcome;
   }
 
+  /** @param {boolean} busy */
   #setBusy(busy) {
     this.busy = busy;
     this.emit('busy', busy);
@@ -190,6 +233,8 @@ export class ChatSession extends EventEmitter {
 /**
  * A failed request leaves a user message without a reply; sending two user messages in a row
  * breaks chat templates that require alternating roles, so adjacent ones are merged.
+ * @param {ChatMessage[]} history
+ * @returns {ChatMessage[]} A new array; the history itself is not modified.
  */
 function mergeConsecutiveUserMessages(history) {
   const out = [];
@@ -204,6 +249,13 @@ function mergeConsecutiveUserMessages(history) {
   return out;
 }
 
+/**
+ * What to display for a reply so far: text without tool-call markup or `<think>` blocks, and all
+ * reasoning (streamed separately or inline).
+ * @param {string} raw Reply text as streamed.
+ * @param {string} streamedReasoning Reasoning received as separate deltas.
+ * @returns {{ text: string, reasoning: string }}
+ */
 function visibleParts(raw, streamedReasoning) {
   const { visible, reasoning } = splitThinking(raw);
   return {

@@ -13,10 +13,84 @@ import { isValidColor } from './colors.js';
  *   segment { i0, p0, i1, p1, extend }       path  { pts: [{ i, v }] }
  */
 
+/** @typedef {import('../services/marketData/seriesUtils.js').Bar} Bar */
+/** @typedef {import('./scales.js').TimeIndex} TimeIndex */
+
+/** @typedef {'indicator' | 'price_line' | 'price_zone' | 'time_zone' | 'marker' | 'trendline' | 'series'} OverlayType */
+/** @typedef {'sma' | 'ema' | 'bollinger' | 'vwap' | 'linear_regression'} IndicatorKind */
+/** @typedef {'solid' | 'dashed' | 'dotted'} LineStyle */
+
+/**
+ * Serializable overlay description, stored per symbol. Times are epoch milliseconds (UTC). Which
+ * optional fields are set depends on `type`:
+ * - `indicator`: `kind`, `period` (sma/ema/bollinger), `stdDev` (bollinger)
+ * - `price_line`: `price`, `style`
+ * - `price_zone`: `low`, `high`
+ * - `time_zone`: `start`, `end`
+ * - `marker`: `time`, `price` (null = that bar's close), `text`, `position`
+ * - `trendline`: `t1`, `p1`, `t2`, `p2` (t1 ≤ t2), `extend`
+ * - `series`: `points`, `style`
+ * @typedef {object} OverlaySpec
+ * @property {string} id Unique per symbol, e.g. `o3`.
+ * @property {OverlayType} type
+ * @property {string} color CSS color.
+ * @property {string} [label] Legend text.
+ * @property {IndicatorKind} [kind]
+ * @property {number} [period]
+ * @property {number} [stdDev]
+ * @property {number | null} [price]
+ * @property {LineStyle} [style]
+ * @property {number} [low]
+ * @property {number} [high]
+ * @property {number} [start]
+ * @property {number} [end]
+ * @property {number} [time]
+ * @property {string} [text]
+ * @property {'above' | 'below'} [position]
+ * @property {number} [t1]
+ * @property {number} [p1]
+ * @property {number} [t2]
+ * @property {number} [p2]
+ * @property {boolean} [extend] Extend the trend line to the chart's right edge.
+ * @property {Array<{ t: number, v: number }>} [points]
+ */
+
+/**
+ * Drawing primitive produced from a spec for the bars on screen. x positions are fractional bar
+ * indexes (`i*`), y positions are prices. Which fields are set depends on `kind` (see the module
+ * comment).
+ * @typedef {object} ResolvedOverlay
+ * @property {string} id Id of the spec it came from.
+ * @property {'line' | 'band' | 'hline' | 'hzone' | 'vzone' | 'marker' | 'segment' | 'path'} kind
+ * @property {string} color
+ * @property {string} [label]
+ * @property {number[]} [dash] Canvas line-dash pattern.
+ * @property {(number | null)[]} [values] `line`: one value per bar.
+ * @property {(number | null)[]} [upper] `band`
+ * @property {(number | null)[]} [lower] `band`
+ * @property {(number | null)[]} [middle] `band`
+ * @property {number} [price] `hline`, `marker`
+ * @property {number} [low] `hzone`
+ * @property {number} [high] `hzone`
+ * @property {number} [i] `marker`: bar index.
+ * @property {string} [text] `marker`
+ * @property {'above' | 'below'} [position] `marker`
+ * @property {number} [i0] `vzone`, `segment`
+ * @property {number} [i1] `vzone`, `segment`
+ * @property {number} [p0] `segment`
+ * @property {number} [p1] `segment`
+ * @property {boolean} [extend] `segment`
+ * @property {Array<{ i: number, v: number }>} [pts] `path`
+ */
+
+/** @type {IndicatorKind[]} */
 export const INDICATOR_KINDS = ['sma', 'ema', 'bollinger', 'vwap', 'linear_regression'];
+/** @type {LineStyle[]} */
 export const LINE_STYLES = ['solid', 'dashed', 'dotted'];
+/** Canvas `setLineDash` pattern for each line style. */
 export const DASH_PATTERNS = { solid: [], dashed: [6, 4], dotted: [1.5, 3.5] };
 
+/** Default legend label per indicator kind. */
 const INDICATOR_LABELS = {
   sma: (s) => `SMA ${s.period}`,
   ema: (s) => `EMA ${s.period}`,
@@ -25,11 +99,17 @@ const INDICATOR_LABELS = {
   linear_regression: () => 'Trend',
 };
 
+/** @type {(value: number, min: number, max: number) => number} */
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
 /**
  * Accepts ISO 8601 strings, plain dates (matched to the bar on that date), epoch seconds/ms, or the
  * keywords first | last | high | low.
+ * @param {unknown} input Time as given by the user or the model.
+ * @param {Bar[]} points Visible bars (for keywords and date matching).
+ * @param {string} [field='time'] Argument name used in error messages.
+ * @returns {number} Epoch milliseconds.
+ * @throws {Error} If the input is missing or can't be read as a time.
  */
 export function resolveTimeInput(input, points, field = 'time') {
   if (input === undefined || input === null || input === '') throw new Error(`"${field}" is required.`);
@@ -59,32 +139,71 @@ export function resolveTimeInput(input, points, field = 'time') {
   return parsed;
 }
 
+/**
+ * Bar with the highest (direction 1) or lowest (direction -1) value of a field.
+ * @param {Bar[]} points Non-empty.
+ * @param {'h' | 'l'} field
+ * @param {1 | -1} direction
+ * @returns {Bar}
+ */
 function extremeBar(points, field, direction) {
   let best = points[0];
   for (const p of points) if (direction > 0 ? p[field] > best[field] : p[field] < best[field]) best = p;
   return best;
 }
 
+/**
+ * Next free id: `o` followed by one more than the highest existing number.
+ * @param {OverlaySpec[]} existing
+ * @returns {string}
+ */
 function nextOverlayId(existing) {
   const max = existing.reduce((m, o) => Math.max(m, Number(String(o.id).replace(/\D/g, '')) || 0), 0);
   return `o${max + 1}`;
 }
 
+/**
+ * The requested color if valid, otherwise the next palette color.
+ * @param {unknown} requested
+ * @param {OverlaySpec[]} existing
+ * @returns {string}
+ */
 function pickColor(requested, existing) {
   if (isValidColor(requested)) return requested.trim();
   return OVERLAY_PALETTE[existing.length % OVERLAY_PALETTE.length];
 }
 
+/**
+ * @param {*} style Requested style (any value; unknown ones give the fallback).
+ * @param {LineStyle} fallback Used when `style` isn't a known line style.
+ * @returns {LineStyle}
+ */
 function lineStyle(style, fallback) {
   return LINE_STYLES.includes(style) ? style : fallback;
 }
 
+/**
+ * @param {*} value
+ * @param {string} field Argument name for the error message.
+ * @returns {number} `value`, once checked to be a finite number.
+ * @throws {Error} If it isn't.
+ */
 function requireNumber(value, field) {
   if (!Number.isFinite(value)) throw new Error(`"${field}" must be a number.`);
   return value;
 }
 
-/** Validate and normalize a new overlay. Throws with an actionable message on bad input. */
+/**
+ * Validate and normalize a new overlay. Throws with an actionable message on bad input (the
+ * message is shown to the model, so it says how to fix the call).
+ * @param {OverlayType} type
+ * @param {Record<string, any>} params Tool arguments (snake_case, times in any format {@link resolveTimeInput} accepts).
+ * @param {object} context
+ * @param {Bar[]} context.points Visible bars.
+ * @param {OverlaySpec[]} context.existing Overlays already on the symbol (for id and color).
+ * @returns {OverlaySpec}
+ * @throws {Error} On an unknown type or invalid parameters.
+ */
 export function createOverlaySpec(type, params, { points, existing }) {
   const id = nextOverlayId(existing);
   const color = pickColor(params.color, existing);
@@ -156,7 +275,13 @@ export function createOverlaySpec(type, params, { points, existing }) {
   }
 }
 
-/** Convert specs into drawing primitives for the visible bars. Bad specs are skipped, not fatal. */
+/**
+ * Convert specs into drawing primitives for the visible bars. Bad specs are skipped, not fatal.
+ * @param {OverlaySpec[]} specs
+ * @param {Bar[]} points Visible bars.
+ * @param {TimeIndex} timeIndex Maps spec times to bar indexes.
+ * @returns {ResolvedOverlay[]}
+ */
 export function resolveOverlays(specs, points, timeIndex) {
   if (!points.length) return [];
   const closes = points.map((p) => p.c);
@@ -172,6 +297,13 @@ export function resolveOverlays(specs, points, timeIndex) {
   return resolved;
 }
 
+/**
+ * @param {OverlaySpec} spec
+ * @param {Bar[]} points
+ * @param {number[]} closes Closes of `points`.
+ * @param {TimeIndex} ti
+ * @returns {ResolvedOverlay | null} Null when the overlay has nothing to draw on these bars.
+ */
 function resolveOne(spec, points, closes, ti) {
   const base = { id: spec.id, color: spec.color, label: spec.label };
   switch (spec.type) {
@@ -225,7 +357,11 @@ function resolveOne(spec, points, closes, ti) {
   }
 }
 
-/** Every price an overlay occupies (used to fit the y axis). */
+/**
+ * Every price an overlay occupies (used to fit the y axis). Vertical zones yield nothing.
+ * @param {ResolvedOverlay[]} resolved
+ * @returns {Generator<number>}
+ */
 export function* overlayPrices(resolved) {
   for (const o of resolved) {
     switch (o.kind) {
@@ -259,9 +395,15 @@ export function* overlayPrices(resolved) {
   }
 }
 
+/** @type {(t: number) => string} Minute-precision ISO 8601, e.g. `2026-11-27T15:30Z`. */
 const iso = (t) => `${new Date(t).toISOString().slice(0, 16)}Z`;
 
-/** Compact, model-friendly description of a spec. */
+/**
+ * Compact, model-friendly description of a spec: snake_case keys matching the tool arguments,
+ * ISO times, rounded prices, and no undefined fields.
+ * @param {OverlaySpec} spec
+ * @returns {Record<string, unknown>}
+ */
 export function describeOverlay(spec) {
   const d = { id: spec.id, type: spec.type, label: spec.label || undefined, color: spec.color };
   switch (spec.type) {
@@ -298,7 +440,11 @@ export function describeOverlay(spec) {
   return JSON.parse(JSON.stringify(d)); // drop undefined fields
 }
 
-/** Human-readable title used in the legend and in tool results. */
+/**
+ * Human-readable title used in the legend and in tool results, e.g. "Resistance ($359.18)".
+ * @param {OverlaySpec} spec
+ * @returns {string}
+ */
 export function overlayTitle(spec) {
   switch (spec.type) {
     case 'indicator':

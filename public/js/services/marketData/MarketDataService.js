@@ -6,6 +6,48 @@ import { LivePriceFeed } from './LivePriceFeed.js';
 import { QuoteBatcher } from './QuoteBatcher.js';
 import { applyTick, quoteFromSeries, summarizeSeries } from './seriesUtils.js';
 
+/** @typedef {import('./seriesUtils.js').Series} Series */
+/** @typedef {import('./seriesUtils.js').Quote} Quote */
+/** @typedef {import('./LivePriceFeed.js').Tick} Tick */
+/** @typedef {import('./LivePriceFeed.js').FeedStatus} FeedStatus */
+/** @typedef {import('../serverInfo.js').ServerCapabilities} ServerCapabilities */
+/** @typedef {import('../../config.js').Timeframe} Timeframe */
+/** @typedef {import('../../config.js').MarketDataMode} MarketDataMode */
+
+/**
+ * Key statistics shown under a stock's chart. Values are null when unavailable.
+ * @typedef {object} StockStats
+ * @property {number | null} open Today's open.
+ * @property {number | null} high Today's high.
+ * @property {number | null} low Today's low.
+ * @property {number | null} previousClose
+ * @property {number | null} volume Shares traded today.
+ * @property {number | null} avgVolume Average daily volume over the last 30 sessions.
+ * @property {number | null} high52 52-week high.
+ * @property {number | null} low52 52-week low.
+ * @property {string} currency ISO currency code.
+ * @property {'live' | 'simulated'} source
+ */
+
+/**
+ * Payload passed to {@link MarketDataService#watch} listeners.
+ * @typedef {object} LiveUpdate
+ * @property {string} symbol Ticker symbol.
+ * @property {Quote} quote The updated quote.
+ * @property {Tick} tick The tick that caused the update.
+ * @property {string[]} timeframes Ids of the cached series the tick changed (empty for extended-hours ticks).
+ */
+
+/**
+ * A cached series request.
+ * @typedef {object} SeriesEntry
+ * @property {Promise<Series>} promise The current (or last) load.
+ * @property {Series | null} value Last successfully loaded series.
+ * @property {number} expires When the entry goes stale (epoch milliseconds); 0 forces a reload.
+ * @property {boolean} loading True while `promise` is pending.
+ */
+
+/** Cache lifetime of bars per timeframe; anything not listed uses {@link DEFAULT_SERIES_TTL_MS}. */
 const SERIES_TTL_MS = { '1D': 30_000, '1W': 120_000, '1M': 300_000 };
 const DEFAULT_SERIES_TTL_MS = 600_000;
 const QUOTE_TTL_MS = 15_000;
@@ -21,15 +63,27 @@ const MAX_CACHED_SERIES = 300;
  * Speed: shared in-flight requests, short-lived caches, quote batching (one request for many
  * symbols), cancellable requests, and background prefetching of the next likely timeframes.
  *
- * Events: 'mode' (mode), 'stream-status' (status)
+ * Events:
+ * - `mode` `(mode: MarketDataMode)` after {@link MarketDataService#setMode} switches modes.
+ * - `stream-status` `(status: FeedStatus)` when the real-time connection state changes.
  */
 export class MarketDataService extends EventEmitter {
-  #series = new Map(); // `${symbol}|${timeframe}` → { promise, value, expires }
-  #quotes = new Map(); // symbol → { quote, fetchedAt }
-  #watchers = new Map(); // symbol → Set<listener>
-  #dayVolume = new Map(); // symbol → last cumulative volume seen in a tick
+  /** @type {Map<string, SeriesEntry>} Keyed by `${symbol}|${timeframeId}`; insertion order is used for trimming. */
+  #series = new Map();
+  /** @type {Map<string, { quote: Quote, fetchedAt: number }>} */
+  #quotes = new Map();
+  /** @type {Map<string, Set<(update: LiveUpdate) => void>>} */
+  #watchers = new Map();
+  /** @type {Map<string, number>} Last cumulative day volume seen in a tick, per symbol. */
+  #dayVolume = new Map();
+  /** @type {Map<string, number>} When the last regular-hours tick arrived, per symbol (epoch milliseconds). */
   #lastTickAt = new Map();
 
+  /**
+   * @param {object} [options]
+   * @param {MarketDataMode} [options.mode='live'] Initial data mode.
+   * @param {Partial<ServerCapabilities>} [options.serverCaps] Result of the server probe; live data needs `market`.
+   */
   constructor({ mode = 'live', serverCaps = {} } = {}) {
     super();
     this.mode = mode;
@@ -42,20 +96,29 @@ export class MarketDataService extends EventEmitter {
     this.feed.on('status', (status) => this.emit('stream-status', status));
   }
 
-  /** True when the Node server (bars + quotes proxy) is reachable. */
+  /** @returns {boolean} True when the Node server (bars + quotes proxy) is reachable. */
   get liveAvailable() {
     return Boolean(this.serverCaps.market);
   }
 
+  /** @returns {FeedStatus | 'off'} Real-time connection state, or `off` in simulated mode. */
   get streamStatus() {
     return this.mode === 'live' ? this.feed.status : 'off';
   }
 
-  /** Time of the last real-time tick for a symbol (0 if none yet). */
+  /**
+   * When the last regular-hours tick for a symbol arrived.
+   * @param {string} symbol
+   * @returns {number} Epoch milliseconds, or 0 if none yet.
+   */
   lastTickAt(symbol) {
     return this.#lastTickAt.get(symbol) ?? 0;
   }
 
+  /**
+   * Switch between real and simulated prices. Clears all cached bars and quotes.
+   * @param {MarketDataMode} mode
+   */
   setMode(mode) {
     if (mode === this.mode) return;
     this.mode = mode;
@@ -66,7 +129,18 @@ export class MarketDataService extends EventEmitter {
 
   // ---- bars --------------------------------------------------------------------------------
 
-  /** Bars for a symbol/timeframe. Concurrent callers share one request; `signal` cancels only this caller. */
+  /**
+   * Bars for a symbol/timeframe. Concurrent callers share one request; `signal` cancels only this caller.
+   * Fresh cached bars resolve immediately; a failed reload keeps the previous bars cached.
+   * @param {string} symbol Ticker symbol.
+   * @param {string} timeframeId Timeframe id such as `1D`.
+   * @param {object} [options]
+   * @param {boolean} [options.force=false] Reload even if the cache is fresh.
+   * @param {AbortSignal} [options.signal] Stops waiting (rejects with the abort reason) without cancelling the shared request.
+   * @param {'high' | 'low' | 'auto'} [options.priority] Fetch priority hint.
+   * @returns {Promise<Series>}
+   * @throws {Error} `code: 'NO_SERVER'` in live mode without the Node server, or a data-source error.
+   */
   getSeries(symbol, timeframeId, { force = false, signal, priority } = {}) {
     const timeframe = getTimeframe(timeframeId);
     const key = `${symbol}|${timeframe.id}`;
@@ -96,18 +170,32 @@ export class MarketDataService extends EventEmitter {
     return signal ? abortable(entry.promise, signal) : entry.promise;
   }
 
-  /** Cached bars available right now (possibly a little old), or null. Lets pages render instantly. */
+  /**
+   * Cached bars available right now (possibly a little old). Lets pages render instantly.
+   * @param {string} symbol
+   * @param {string} timeframeId
+   * @returns {Series | null} The cached series, or null if none has loaded.
+   */
   peekSeries(symbol, timeframeId) {
     return this.#series.get(`${symbol}|${getTimeframe(timeframeId).id}`)?.value ?? null;
   }
 
-  /** Warm the cache for one timeframe (e.g. when the pointer hovers a range button). */
+  /**
+   * Warm the cache for one timeframe (e.g. when the pointer hovers a range button). Low priority,
+   * live mode only, and skipped when the cache is fresh or already loading.
+   * @param {string} symbol
+   * @param {string} timeframeId
+   */
   warm(symbol, timeframeId) {
     if (!this.#shouldPrefetch(symbol, timeframeId)) return;
     this.getSeries(symbol, timeframeId, { priority: 'low' }).catch(() => {});
   }
 
-  /** Load likely-next timeframes in the background, one at a time, when the browser is idle. */
+  /**
+   * Load likely-next timeframes in the background, one at a time, when the browser is idle.
+   * @param {string} symbol
+   * @param {string[]} [timeframeIds=PREFETCH_TIMEFRAMES] Timeframes to load, in order.
+   */
   prefetch(symbol, timeframeIds = PREFETCH_TIMEFRAMES) {
     if (this.mode !== 'live' || !this.liveAvailable) return;
     const whenIdle = window.requestIdleCallback ?? ((callback) => window.setTimeout(callback, 300));
@@ -123,6 +211,13 @@ export class MarketDataService extends EventEmitter {
     });
   }
 
+  /**
+   * Fetch bars from the source for the current mode. A live 1D load also refreshes the quote cache.
+   * @param {string} symbol
+   * @param {Timeframe} timeframe
+   * @param {'high' | 'low' | 'auto'} [priority]
+   * @returns {Promise<Series>}
+   */
   async #loadSeries(symbol, timeframe, priority) {
     if (this.mode === 'simulated') return this.simulated.getSeries(symbol, timeframe);
     this.#requireServer();
@@ -131,6 +226,11 @@ export class MarketDataService extends EventEmitter {
     return series;
   }
 
+  /**
+   * @param {string} symbol
+   * @param {string} timeframeId
+   * @returns {boolean} True in live mode when the series isn't cached, loading or fresh.
+   */
   #shouldPrefetch(symbol, timeframeId) {
     if (this.mode !== 'live' || !this.liveAvailable) return false;
     const entry = this.#series.get(`${symbol}|${getTimeframe(timeframeId).id}`);
@@ -139,7 +239,14 @@ export class MarketDataService extends EventEmitter {
 
   // ---- quotes ------------------------------------------------------------------------------
 
-  /** Latest quote. Calls made together are sent as one batched request. */
+  /**
+   * Latest quote. Calls made together are sent as one batched request.
+   * @param {string} symbol
+   * @param {object} [options]
+   * @param {number} [options.maxAge=15000] Reuse a cached quote younger than this (milliseconds).
+   * @returns {Promise<Quote>} In simulated mode, null if the series is empty.
+   * @throws {Error} `code: 'NO_SERVER'` without the Node server; `status` 404 for an unknown symbol.
+   */
   async getQuote(symbol, { maxAge = QUOTE_TTL_MS } = {}) {
     if (this.mode === 'simulated') return quoteFromSeries(await this.getSeries(symbol, '1D'));
     const cached = this.#quotes.get(symbol);
@@ -148,16 +255,31 @@ export class MarketDataService extends EventEmitter {
     return this.#storeQuote(await this.batcher.load(symbol));
   }
 
+  /**
+   * The cached quote, without fetching.
+   * @param {string} symbol
+   * @returns {Quote | null}
+   */
   peekQuote(symbol) {
     return this.#quotes.get(symbol)?.quote ?? null;
   }
 
+  /**
+   * Quote loader for the feed's polling fallback; also refreshes the quote cache.
+   * @param {string[]} symbols
+   * @returns {Promise<Record<string, Quote>>}
+   */
   async #pollQuotes(symbols) {
     const { quotes } = await this.live.getQuotes(symbols);
     for (const quote of Object.values(quotes)) this.#storeQuote(quote);
     return quotes;
   }
 
+  /**
+   * Cache a quote from the server, keeping newer tick prices and any extended-hours price.
+   * @param {Quote} quote
+   * @returns {Quote} The quote as stored.
+   */
   #storeQuote(quote) {
     const existing = this.#quotes.get(quote.symbol)?.quote;
     // A real-time tick may already be newer than what the server returned: keep its price fields.
@@ -171,6 +293,13 @@ export class MarketDataService extends EventEmitter {
 
   // ---- statistics --------------------------------------------------------------------------
 
+  /**
+   * Key statistics for a stock page. Uses the 1D bars, plus 3M bars for average volume (or 1Y bars
+   * when Yahoo didn't send a 52-week range).
+   * @param {string} symbol
+   * @returns {Promise<StockStats>}
+   * @throws {Error} If the 1D bars can't be loaded; a failure of the longer range only leaves its fields null.
+   */
   async getStats(symbol) {
     const day = await this.getSeries(symbol, '1D');
     const today = summarizeSeries(day);
@@ -206,8 +335,11 @@ export class MarketDataService extends EventEmitter {
   // ---- real-time updates -------------------------------------------------------------------
 
   /**
-   * Live updates for symbols: listener({ symbol, quote, tick, timeframes }) where `timeframes` lists
-   * the cached series (by timeframe id) that the tick changed. Returns an unsubscribe function.
+   * Live updates for symbols. Cached series and quotes are already updated when the listener runs.
+   * Ticks only flow in live mode.
+   * @param {string[]} symbols Ticker symbols (falsy entries and duplicates are ignored).
+   * @param {(update: LiveUpdate) => void} listener Called for every tick of a watched symbol.
+   * @returns {() => void} Unsubscribe function.
    */
   watch(symbols, listener) {
     const list = [...new Set(symbols.filter(Boolean))];
@@ -226,6 +358,11 @@ export class MarketDataService extends EventEmitter {
     };
   }
 
+  /**
+   * Merge a tick into the caches and notify watchers. Regular-hours ticks update every cached series
+   * of the symbol, its sparkline and its quote; extended-hours ticks only set `quote.extended`.
+   * @param {Tick} tick
+   */
   #onTick(tick) {
     const { symbol } = tick;
     const cached = this.#quotes.get(symbol)?.quote;
@@ -287,13 +424,17 @@ export class MarketDataService extends EventEmitter {
     }
   }
 
-  /** Throws the "start the server" error when live mode can't load data at all. */
+  /**
+   * Throws the "start the server" error when live mode can't load data at all.
+   * @throws {Error} With `code: 'NO_SERVER'`.
+   */
   assertAvailable() {
     if (this.mode === 'live') this.#requireServer();
   }
 
   // ---- helpers -----------------------------------------------------------------------------
 
+  /** @throws {Error} With `code: 'NO_SERVER'` when the Node server isn't available. */
   #requireServer() {
     if (this.liveAvailable) return;
     throw Object.assign(
@@ -302,12 +443,19 @@ export class MarketDataService extends EventEmitter {
     );
   }
 
+  /** Drop the oldest cached series beyond {@link MAX_CACHED_SERIES}. */
   #trim() {
     while (this.#series.size > MAX_CACHED_SERIES) this.#series.delete(this.#series.keys().next().value);
   }
 }
 
-/** Resolve/reject with `promise`, but reject early if `signal` aborts (without cancelling the shared work). */
+/**
+ * Resolve/reject with `promise`, but reject early if `signal` aborts (without cancelling the shared work).
+ * @template T
+ * @param {Promise<T>} promise Shared work.
+ * @param {AbortSignal} signal This caller's signal.
+ * @returns {Promise<T>}
+ */
 function abortable(promise, signal) {
   if (signal.aborted) return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
   return new Promise((resolve, reject) => {
@@ -326,6 +474,12 @@ function abortable(promise, signal) {
   });
 }
 
+/**
+ * Apply `Math.max`/`Math.min` to the finite values only.
+ * @param {(...values: number[]) => number} fn
+ * @param {...(number | undefined)} values
+ * @returns {number | undefined} Undefined when no value is finite.
+ */
 function pick(fn, ...values) {
   const finite = values.filter(Number.isFinite);
   return finite.length ? fn(...finite) : undefined;

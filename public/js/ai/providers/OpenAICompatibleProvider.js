@@ -2,6 +2,10 @@ import { BaseProvider } from './BaseProvider.js';
 import { readSSE } from './sse.js';
 import { uid } from '../../utils/id.js';
 
+/** @typedef {import('./BaseProvider.js').StreamEvent} StreamEvent */
+/** @typedef {import('./BaseProvider.js').ChatMessage} ChatMessage */
+/** @typedef {import('./BaseProvider.js').ToolSchema} ToolSchema */
+
 /**
  * Talks to any server that implements the OpenAI chat-completions API: Ollama, LM Studio,
  * llama.cpp's llama-server, vLLM, SGLang, etc. This is the provider to use for a local Kimi model.
@@ -10,18 +14,27 @@ import { uid } from '../../utils/id.js';
  * them to `baseUrl`, which sidesteps CORS. Otherwise the browser calls `baseUrl` directly.
  */
 export class OpenAICompatibleProvider extends BaseProvider {
+  /** @returns {string} The model id, or "Local model". */
   get label() {
     return this.settings.model || 'Local model';
   }
 
+  /** @returns {boolean} Always true: tools are sent in OpenAI format (prompt-based mode is chosen in settings). */
   get supportsNativeTools() {
     return true;
   }
 
+  /** @returns {boolean} True when requests go through the StoinksView server's `/api/llm/*` proxy. */
   get viaProxy() {
     return Boolean(this.settings.useProxy && this.deps.serverCaps?.llmProxy);
   }
 
+  /**
+   * Resolve the URL and headers for an API path, directly or via the proxy.
+   * @param {string} path e.g. `/chat/completions`.
+   * @returns {{ url: string, headers: Record<string, string>, base: string }} `base` is the model server URL, for error messages.
+   * @throws {Error} If no base URL is configured.
+   */
   #endpoint(path) {
     const base = String(this.settings.baseUrl || '').trim().replace(/\/+$/, '');
     if (!base) throw new Error('Set the model server URL in the assistant settings first.');
@@ -31,6 +44,12 @@ export class OpenAICompatibleProvider extends BaseProvider {
     return { url: `${base}${path}`, headers, base };
   }
 
+  /**
+   * Model ids from `GET /models` (OpenAI `data[]` or Ollama-style `models[]`).
+   * @param {AbortSignal} [signal]
+   * @returns {Promise<string[]>}
+   * @throws {Error} If the server can't be reached or returns an error status.
+   */
   async listModels(signal) {
     const { url, headers, base } = this.#endpoint('/models');
     const response = await this.#fetch(url, { headers, signal }, base);
@@ -39,6 +58,17 @@ export class OpenAICompatibleProvider extends BaseProvider {
     return models.map((m) => m.id ?? m.name ?? m.model).filter(Boolean);
   }
 
+  /**
+   * `POST /chat/completions` with `stream: true`. Text and reasoning deltas are yielded as they
+   * arrive; tool-call fragments are assembled and yielded once the stream ends. Servers that ignore
+   * streaming and reply with one JSON document are handled too.
+   * @param {object} request
+   * @param {ChatMessage[]} request.messages
+   * @param {ToolSchema[]} [request.tools]
+   * @param {AbortSignal} [request.signal]
+   * @returns {AsyncGenerator<StreamEvent>}
+   * @throws {Error} With a hint when the server is unreachable, returns an error status, or reports an error in the stream.
+   */
   async *streamChat({ messages, tools, signal }) {
     const { url, headers, base } = this.#endpoint('/chat/completions');
     const body = {
@@ -118,6 +148,13 @@ export class OpenAICompatibleProvider extends BaseProvider {
     yield { type: 'done', finishReason };
   }
 
+  /**
+   * `fetch` with readable errors for network failures and error statuses. Aborts are rethrown as-is.
+   * @param {string} url
+   * @param {RequestInit} init
+   * @param {string} base Model server URL, for error messages.
+   * @returns {Promise<Response>} An OK response.
+   */
   async #fetch(url, init, base) {
     let response;
     try {
@@ -143,11 +180,21 @@ export class OpenAICompatibleProvider extends BaseProvider {
   }
 }
 
+/**
+ * Tool-call arguments as a string (some servers send an object instead of a JSON string).
+ * @param {unknown} value
+ * @returns {string}
+ */
 function argumentsText(value) {
   if (value === undefined || value === null) return '';
   return typeof value === 'string' ? value : JSON.stringify(value);
 }
 
+/**
+ * Readable text for an API error payload (a string or an `{ message }` / `{ error }` object).
+ * @param {*} error
+ * @returns {string}
+ */
 function errorText(error) {
   if (!error) return 'Unknown error';
   if (typeof error === 'string') return error;

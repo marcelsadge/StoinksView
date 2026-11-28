@@ -5,6 +5,16 @@ import { AccountMenu } from './AccountMenu.js';
 
 /** Top navigation: logo, ticker search, links, account menu and the assistant panel toggle. */
 export class Navbar {
+  /**
+   * @param {object} deps
+   * @param {HTMLElement} deps.root Navbar element; its children are replaced on mount.
+   * @param {import('../../core/Store.js').Store} deps.store
+   * @param {import('../../core/Router.js').Router} deps.router
+   * @param {import('../../services/PortfolioService.js').PortfolioService} deps.portfolio
+   * @param {import('../../services/marketData/MarketDataService.js').MarketDataService} deps.marketData
+   * @param {import('../../services/serverInfo.js').ServerCapabilities} deps.serverCaps
+   * @param {import('../../ai/sidebar/AISidebar.js').AISidebar} deps.sidebar Toggled by the Assistant button.
+   */
   constructor({ root, store, router, portfolio, marketData, serverCaps, sidebar }) {
     this.root = root;
     this.store = store;
@@ -17,6 +27,7 @@ export class Navbar {
     this.account = new AccountMenu({ store, portfolio, marketData, serverCaps });
   }
 
+  /** Render, and keep the active link and Assistant button in sync with the route and panel. */
   mount() {
     const investing = h('a', { class: 'navbar__link', href: '#/' }, 'Investing');
     const assistant = h(

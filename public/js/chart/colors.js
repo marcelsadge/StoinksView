@@ -2,13 +2,26 @@
  * Color utilities for canvas drawing. Any CSS color is accepted (names, hex, rgb()); a hidden
  * canvas context normalizes it so we can derive translucent fills and readable label text.
  */
+/** @typedef {{ r: number, g: number, b: number }} Rgb Channels in 0–255. */
+
+/** @type {Map<string, Rgb | null>} */
 const cache = new Map();
+/** @type {CanvasRenderingContext2D | null} */
 let probe = null;
 
+/**
+ * @param {unknown} color
+ * @returns {color is string} True if `color` is a non-empty string the browser accepts as a CSS color.
+ */
 export function isValidColor(color) {
   return typeof color === 'string' && color.trim() !== '' && typeof CSS !== 'undefined' && CSS.supports('color', color);
 }
 
+/**
+ * Parse any CSS color into RGB channels (alpha is dropped). Results are cached.
+ * @param {string} color e.g. `#0f0`, `orange`, `rgb(0 200 5)`.
+ * @returns {Rgb | null} Null if the color couldn't be parsed.
+ */
 export function parseColor(color) {
   const key = String(color);
   if (cache.has(key)) return cache.get(key);
@@ -35,12 +48,22 @@ export function parseColor(color) {
   return rgb;
 }
 
+/**
+ * The same color with a different opacity.
+ * @param {string} color Any CSS color.
+ * @param {number} [alpha=1] Opacity, 0–1.
+ * @returns {string} An `rgba()` string, or `color` unchanged if it couldn't be parsed.
+ */
 export function toRgba(color, alpha = 1) {
   const rgb = parseColor(color);
   return rgb ? `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${alpha})` : color;
 }
 
-/** Black or white, whichever reads better on top of `color`. */
+/**
+ * Black or white, whichever reads better on top of `color`.
+ * @param {string} color Background color.
+ * @returns {'#000000' | '#FFFFFF'}
+ */
 export function readableTextColor(color) {
   const rgb = parseColor(color);
   if (!rgb) return '#000000';

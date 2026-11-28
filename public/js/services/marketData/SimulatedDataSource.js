@@ -9,19 +9,53 @@ import { aggregateBars, groupConsecutive } from './seriesUtils.js';
  * symbol is consistent. The previous session always closes at the catalog's basePrice, and today's
  * session is revealed bar-by-bar in step with the real market clock.
  */
+
+/** @typedef {import('./seriesUtils.js').Bar} Bar */
+/** @typedef {import('./seriesUtils.js').Series} Series */
+/** @typedef {import('../../config.js').Timeframe} Timeframe */
+
+/**
+ * One simulated session with 5-minute detail.
+ * @typedef {object} SimSession
+ * @property {number} civil Civil day of the session (see utils/time.js).
+ * @property {number} openT Session open (epoch milliseconds).
+ * @property {number} closeT Session close (epoch milliseconds).
+ * @property {Bar[]} bars 5-minute bars.
+ */
+
+/**
+ * Generated price history for one symbol.
+ * @typedef {object} SimHistory
+ * @property {Bar[]} dailyOlder Daily bars before the intraday sessions.
+ * @property {SimSession[]} sessions The most recent sessions, oldest first.
+ */
+
 const HISTORY_SESSIONS = 2520; // ≈ 10 years of trading days
 const INTRADAY_SESSIONS = 23; // sessions with 5-minute detail (covers 1W and 1M)
 const BAR_MS = 5 * MINUTE;
 const BARS_PER_SESSION = 78; // 6.5 hours / 5 minutes
 const MAX_CACHED_HISTORIES = 48;
 
-/** Daily bars are stamped 14:30 UTC (≈ the open), which keeps their UTC date equal to the session date. */
+/**
+ * Daily bars are stamped 14:30 UTC (≈ the open), which keeps their UTC date equal to the session date.
+ * @param {number} civil Civil day.
+ * @returns {number} Epoch milliseconds.
+ */
 const dailyTimestamp = (civil) => civil + 2.5 * HOUR;
 
+/** Data source for the offline demo mode. `getSeries` has the same interface as `LiveDataSource.getSeries`. */
 export class SimulatedDataSource {
+  /** Source id, matching the market data mode. */
   id = 'simulated';
+  /** @type {Map<string, SimHistory>} Keyed by `${symbol}|${sessionDay}`. */
   #histories = new Map();
 
+  /**
+   * Simulated bars for one symbol and timeframe, consistent with every other timeframe.
+   * @param {string} symbol Ticker symbol.
+   * @param {Timeframe} timeframe
+   * @returns {Promise<Series>}
+   */
   async getSeries(symbol, timeframe) {
     const clock = getMarketClock();
     const history = this.#history(symbol, clock.sessionDay);
@@ -83,6 +117,12 @@ export class SimulatedDataSource {
     return { ...base, points, previousClose: closeBefore(daily, points[0].t) };
   }
 
+  /**
+   * Cached history for a symbol as of a session day (rebuilt when a new session starts).
+   * @param {string} symbol
+   * @param {number} sessionDay Civil day of the latest session.
+   * @returns {SimHistory}
+   */
   #history(symbol, sessionDay) {
     const key = `${symbol}|${sessionDay}`;
     let history = this.#histories.get(key);
@@ -97,6 +137,13 @@ export class SimulatedDataSource {
   }
 }
 
+/**
+ * Generate ~10 years of daily bars plus 5-minute sessions for the last month, deterministically
+ * from the symbol, then scale so the previous session closes at the catalog's `basePrice`.
+ * @param {string} symbol
+ * @param {number} sessionDay Civil day of the latest session.
+ * @returns {SimHistory}
+ */
 function buildHistory(symbol, sessionDay) {
   const info = getTicker(symbol);
   const sigma = info.dailyVol ?? 0.02;
@@ -164,7 +211,12 @@ function buildHistory(symbol, sessionDay) {
   };
 }
 
-/** Hide bars of the in-progress session that haven't "happened" yet. */
+/**
+ * Hide bars of the in-progress session that haven't "happened" yet.
+ * @param {SimSession[]} sessions
+ * @param {number} now Epoch milliseconds.
+ * @returns {SimSession[]} Sessions with at least one visible bar.
+ */
 function revealSessions(sessions, now) {
   const lastIndex = sessions.length - 1;
   return sessions
@@ -175,6 +227,12 @@ function revealSessions(sessions, now) {
     .filter((session) => session.bars.length > 0);
 }
 
+/**
+ * Re-bucket 5-minute session bars into longer bars aligned to each session's open.
+ * @param {SimSession[]} sessions
+ * @param {number} bucketMs Bar length in milliseconds.
+ * @returns {Bar[]}
+ */
 function aggregateSessions(sessions, bucketMs) {
   const points = [];
   for (const session of sessions) {
@@ -183,22 +241,42 @@ function aggregateSessions(sessions, bucketMs) {
   return points;
 }
 
+/**
+ * Close of the last daily bar before `t`: the change baseline for a range starting at `t`.
+ * @param {Bar[]} daily Daily bars, oldest first.
+ * @param {number} t Epoch milliseconds.
+ * @returns {number | null} Falls back to the first open, or null with no bars.
+ */
 function closeBefore(daily, t) {
   for (let i = daily.length - 1; i >= 0; i--) if (daily[i].t < t) return daily[i].c;
   return daily[0]?.o ?? null;
 }
 
+/**
+ * Grouping key for weekly bars.
+ * @param {Bar} point
+ * @returns {number} Civil day of the Monday of the bar's week.
+ */
 function weekKey(point) {
   const civil = Date.UTC(...ymd(point.t), 12);
   const weekday = new Date(civil).getUTCDay();
   return civil - ((weekday + 6) % 7) * DAY; // Monday of that week
 }
 
+/**
+ * Grouping key for monthly bars.
+ * @param {Bar} point
+ * @returns {number} Months since year 0.
+ */
 function monthKey(point) {
   const d = new Date(point.t);
   return d.getUTCFullYear() * 12 + d.getUTCMonth();
 }
 
+/**
+ * @param {number} t Epoch milliseconds.
+ * @returns {[number, number, number]} UTC year, zero-based month, day.
+ */
 function ymd(t) {
   const d = new Date(t);
   return [d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()];

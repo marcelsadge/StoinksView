@@ -3,15 +3,37 @@ import { createSparkline } from './Sparkline.js';
 import { getTicker } from '../../data/tickers.js';
 import { formatPercent, formatPrice, formatShares } from '../../utils/format.js';
 
+/** @typedef {import('../../services/marketData/seriesUtils.js').Quote} Quote */
+
+/**
+ * One list row's live parts.
+ * @typedef {object} Row
+ * @property {string} symbol
+ * @property {import('./Sparkline.js').Sparkline} spark
+ * @property {HTMLElement} price
+ * @property {HTMLElement} change
+ * @property {number | null} last Last price shown, to decide the flash direction.
+ */
+
 /**
  * Right-hand "Stocks" (positions) and "Watchlist" card on the home page. All rows load through one
  * batched quote request, then follow real-time ticks. Rows show a skeleton until real data arrives.
  */
 export class ListsPanel {
+  /** @type {Row[]} */
   #rows = [];
+  /** @type {Array<() => void>} */
   #offs = [];
   #unwatch = () => {};
 
+  /**
+   * Builds the card immediately and rebuilds it whenever positions or the watchlist change.
+   * @param {object} deps
+   * @param {import('../../services/PortfolioService.js').PortfolioService} deps.portfolio
+   * @param {import('../../services/WatchlistService.js').WatchlistService} deps.watchlist
+   * @param {import('../../services/marketData/MarketDataService.js').MarketDataService} deps.marketData
+   * @param {(symbol: string) => void} [deps.onPreview] A row was hovered (preload its chart).
+   */
   constructor({ portfolio, watchlist, marketData, onPreview }) {
     this.portfolio = portfolio;
     this.watchlist = watchlist;
@@ -25,15 +47,18 @@ export class ListsPanel {
     this.#build();
   }
 
+  /** Re-request every row's quote (served from cache when fresh). */
   refresh() {
     for (const row of this.#rows) this.#load(row);
   }
 
+  /** Stop live updates and service subscriptions. */
   destroy() {
     this.#unwatch();
     for (const off of this.#offs) off();
   }
 
+  /** Render both lists, subscribe to their symbols' ticks, and load quotes. */
   #build() {
     this.#rows = [];
     const positions = this.portfolio.positions();
@@ -62,6 +87,12 @@ export class ListsPanel {
     this.refresh();
   }
 
+  /**
+   * Create a row (linking to the stock page) and register it in `#rows`.
+   * @param {string} symbol
+   * @param {string} subtitle Share count or company name.
+   * @returns {HTMLAnchorElement}
+   */
   #row(symbol, subtitle) {
     const spark = createSparkline();
     const price = h('span', { class: 'list-row__price skeleton-text' }, ' ');
@@ -77,6 +108,10 @@ export class ListsPanel {
     return el;
   }
 
+  /**
+   * Fetch a row's quote; on failure show "—".
+   * @param {Row} row
+   */
   async #load(row) {
     try {
       this.#fill(row, await this.marketData.getQuote(row.symbol), false);
@@ -87,6 +122,12 @@ export class ListsPanel {
     }
   }
 
+  /**
+   * Show a quote in a row.
+   * @param {Row} row
+   * @param {Quote | null} quote Ignored without a finite price.
+   * @param {boolean} live From a real-time tick: flash the price if it moved.
+   */
   #fill(row, quote, live) {
     if (!Number.isFinite(quote?.price)) return;
     row.spark.update(quote.spark, quote.previousClose);

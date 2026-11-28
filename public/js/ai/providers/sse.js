@@ -1,6 +1,8 @@
 /**
  * Reads a Server-Sent Events response body and yields each `data:` payload (as a string),
- * stopping at the OpenAI-style "[DONE]" sentinel.
+ * stopping at the OpenAI-style "[DONE]" sentinel. If the consumer stops early, the body is cancelled.
+ * @param {Response} response A `text/event-stream` response.
+ * @returns {AsyncGenerator<string>} Each event's data, trimmed; empty data lines are skipped.
  */
 export async function* readSSE(response) {
   const reader = response.body.getReader();

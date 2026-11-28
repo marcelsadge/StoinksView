@@ -2,8 +2,11 @@ import { h } from '../../ui/dom.js';
 import { icon } from '../../ui/icons.js';
 import { renderMarkdown } from '../../utils/markdown.js';
 
+/** Glyphs cycled by the busy indicator. */
 const SPINNER_FRAMES = ['·', '✢', '✳', '✶', '✻', '✽', '✻', '✶', '✳', '✢'];
+/** One is picked at random for each busy period. */
 const BUSY_WORDS = ['Thinking', 'Charting', 'Crunching numbers', 'Reading the tape', 'Stoinking'];
+/** Example prompts shown in the empty state. */
 const SUGGESTIONS = [
   'Add a 20-period SMA and Bollinger Bands',
   'Draw support and resistance',
@@ -19,12 +22,22 @@ const SUGGESTIONS = [
  * Purely a view over ChatSession events.
  */
 export class MessageList {
+  /** @type {Map<string, AssistantEntry>} Replies still streaming, by message id. */
   #assistants = new Map();
+  /** @type {Map<string, ToolEntry>} Tool rows still running or awaiting approval, by call id. */
   #tools = new Map();
+  /** Follow new content; turned off while the user has scrolled up. */
   #autoScroll = true;
   #spinner = 0;
+  /** True while the empty state (suggestions) is showing. */
   #empty = true;
 
+  /**
+   * @param {object} deps
+   * @param {import('../ChatSession.js').ChatSession} deps.session Events to render; Apply/Reject answers go back to it.
+   * @param {(text: string) => void} deps.onSuggestion A suggestion chip was clicked.
+   * @param {() => void} deps.onOpenSettings The "Open assistant settings" link under an error was clicked.
+   */
   constructor({ session, onSuggestion, onOpenSettings }) {
     this.session = session;
     this.onSuggestion = onSuggestion;
@@ -50,6 +63,7 @@ export class MessageList {
     session.on('busy', (busy) => this.#setBusy(busy));
   }
 
+  /** Remove every message and show the empty state again. */
   clear() {
     for (const entry of this.#assistants.values()) cancelAnimationFrame(entry.frame);
     this.#assistants.clear();
@@ -58,6 +72,7 @@ export class MessageList {
     this.#renderEmpty();
   }
 
+  /** Intro text and suggestion chips for a new chat. */
   #renderEmpty() {
     this.#empty = true;
     this.thread.replaceChildren(
@@ -80,6 +95,10 @@ export class MessageList {
     );
   }
 
+  /**
+   * Add a node to the thread (replacing the empty state first).
+   * @param {Node} node
+   */
   #append(node) {
     if (this.#empty) {
       this.thread.replaceChildren();
@@ -89,11 +108,19 @@ export class MessageList {
     this.#scroll();
   }
 
+  /**
+   * Show the user's message and resume auto-scrolling.
+   * @param {string} text
+   */
   #addUser(text) {
     this.#autoScroll = true;
     this.#append(h('div', { class: 'ai-msg ai-msg--user' }, text));
   }
 
+  /**
+   * Add an empty assistant bubble (with a hidden "Thinking…" section) for a reply that's starting.
+   * @param {string} id Message id.
+   */
   #startAssistant(id) {
     const thinkingBody = h('div', { class: 'ai-thinking__body' });
     const thinkingSummary = h('summary', {}, 'Thinking…');
@@ -104,6 +131,10 @@ export class MessageList {
     this.#append(el);
   }
 
+  /**
+   * Queue the latest streamed text; repaints at most once per animation frame.
+   * @param {{ id: string, text: string, reasoning: string }} update
+   */
   #updateAssistant({ id, text, reasoning }) {
     const entry = this.#assistants.get(id);
     if (!entry) return;
@@ -116,6 +147,10 @@ export class MessageList {
     }
   }
 
+  /**
+   * Render the pending text as Markdown and the reasoning as plain text.
+   * @param {AssistantEntry} entry
+   */
   #paintAssistant(entry) {
     const { text = '', reasoning = '' } = entry.pending ?? {};
     if (reasoning) {
@@ -128,6 +163,10 @@ export class MessageList {
     this.#scroll();
   }
 
+  /**
+   * Paint the final reply. A reply with no text and no reasoning (a tool-only step) is removed.
+   * @param {{ id: string, text: string, reasoning: string }} final
+   */
   #endAssistant({ id, text, reasoning }) {
     const entry = this.#assistants.get(id);
     if (!entry) return;
@@ -140,6 +179,11 @@ export class MessageList {
     this.#assistants.delete(id);
   }
 
+  /**
+   * Add a tool row ("● name summary"), expandable to show arguments and result, with Apply/Reject
+   * buttons when the call needs approval.
+   * @param {{ id: string, name: string, args: Record<string, any>, summary: string, needsApproval: boolean }} event
+   */
   #startTool({ id, name, args, summary, needsApproval }) {
     const result = h('div', { class: 'ai-tool__result' }, needsApproval ? 'Waiting for your approval' : 'Running…');
     const details = h('pre', { class: 'ai-tool__details', hidden: true }, JSON.stringify(args, null, 2));
@@ -176,6 +220,10 @@ export class MessageList {
     this.#append(el);
   }
 
+  /**
+   * The user clicked Apply: show the row as running.
+   * @param {string} id Call id.
+   */
   #toolApproved(id) {
     const tool = this.#tools.get(id);
     if (!tool) return;
@@ -184,6 +232,10 @@ export class MessageList {
     tool.approval?.remove();
   }
 
+  /**
+   * Show a tool's outcome: a one-line summary, with the full result in the expandable details.
+   * @param {{ id: string, ok: boolean, result?: any, error?: string }} event
+   */
   #endTool({ id, ok, result, error }) {
     const tool = this.#tools.get(id);
     if (!tool) return;
@@ -195,6 +247,10 @@ export class MessageList {
     this.#scroll();
   }
 
+  /**
+   * Error card with a link to the settings (most errors are connection problems).
+   * @param {string} message
+   */
   #addError(message) {
     this.#append(
       h(
@@ -207,6 +263,10 @@ export class MessageList {
     );
   }
 
+  /**
+   * Show or hide the animated busy line.
+   * @param {boolean} busy
+   */
   #setBusy(busy) {
     this.busy.hidden = !busy;
     window.clearInterval(this.#spinner);
@@ -220,16 +280,45 @@ export class MessageList {
     this.#scroll();
   }
 
+  /** Keep auto-scrolling only while the user is near the bottom. */
   #onScroll() {
     const el = this.el;
     this.#autoScroll = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
   }
 
+  /** Scroll to the bottom if auto-scroll is on. */
   #scroll() {
     if (this.#autoScroll) this.el.scrollTop = this.el.scrollHeight;
   }
 }
 
+/**
+ * DOM and state of a streaming reply.
+ * @typedef {object} AssistantEntry
+ * @property {HTMLElement} el Message bubble.
+ * @property {HTMLElement} body Markdown container.
+ * @property {HTMLDetailsElement} thinking Collapsible reasoning section.
+ * @property {HTMLElement} thinkingBody
+ * @property {HTMLElement} thinkingSummary
+ * @property {{ text: string, reasoning: string } | null} pending Latest content not yet painted.
+ * @property {number} frame Pending animation frame id (0 if none).
+ */
+
+/**
+ * DOM and state of a tool row.
+ * @typedef {object} ToolEntry
+ * @property {HTMLElement} el Row; `data-status` is pending, running, done or error.
+ * @property {HTMLElement} result One-line outcome.
+ * @property {HTMLElement} details Arguments and full result.
+ * @property {HTMLElement | null} approval Apply/Reject bar.
+ * @property {Record<string, any>} args
+ */
+
+/**
+ * One-line description of a successful tool result.
+ * @param {any} result
+ * @returns {string} The result's `message`, a price-data or chart-state summary, or "Done".
+ */
 function resultSummary(result) {
   if (result?.message) return result.message;
   if (Array.isArray(result?.rows)) return `Read ${result.returned} of ${result.total_bars} bars (${result.timeframe}, ${result.bars})`;

@@ -1,6 +1,20 @@
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
-/** Small SVG line chart for list rows, with a dotted baseline at the reference price. */
+/**
+ * A sparkline element and its update function.
+ * @typedef {object} Sparkline
+ * @property {SVGSVGElement} el
+ * @property {(points: Array<{ c: number }> | null | undefined, reference?: number) => void} update
+ *   Redraw from closes; colored up/down against `reference` (or the first close). Empty data clears the line.
+ */
+
+/**
+ * Small SVG line chart for list rows, with a dotted baseline at the reference price.
+ * @param {object} [size]
+ * @param {number} [size.width=64]
+ * @param {number} [size.height=28]
+ * @returns {Sparkline}
+ */
 export function createSparkline({ width = 64, height = 28 } = {}) {
   const svg = document.createElementNS(SVG_NS, 'svg');
   svg.setAttribute('class', 'sparkline');

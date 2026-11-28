@@ -8,6 +8,12 @@ import { createProvider, getProviderInfo, listProviders } from '../providers/pro
  * the assistant behaves. Changes save immediately (localStorage).
  */
 export class SettingsPanel {
+  /**
+   * @param {object} deps
+   * @param {import('../aiSettings.js').AISettings} deps.settings Edited in place.
+   * @param {import('../../services/serverInfo.js').ServerCapabilities} deps.serverCaps Whether the proxy option is available.
+   * @param {() => void} deps.onClose Close button or Done was clicked.
+   */
   constructor({ settings, serverCaps, onClose }) {
     this.settings = settings;
     this.serverCaps = serverCaps;
@@ -15,19 +21,23 @@ export class SettingsPanel {
     this.el = h('div', { class: 'ai-settings', role: 'dialog', 'aria-label': 'Assistant settings', hidden: true });
   }
 
+  /** @returns {boolean} */
   get isOpen() {
     return !this.el.hidden;
   }
 
+  /** Render from the current settings and show. */
   open() {
     this.#render();
     this.el.hidden = false;
   }
 
+  /** Hide (settings are already saved). */
   close() {
     this.el.hidden = true;
   }
 
+  /** Build the form. Local-model fields only appear when the OpenAI-compatible provider is selected. */
   #render() {
     const s = this.settings.get();
     const caps = this.serverCaps;
@@ -151,6 +161,11 @@ export class SettingsPanel {
     );
   }
 
+  /**
+   * "Test connection": list the server's models (8 s timeout), fill the model suggestions, and
+   * report the result.
+   * @param {HTMLElement} statusEl Where the result is shown.
+   */
   async #test(statusEl) {
     statusEl.className = 'ai-test-status';
     statusEl.textContent = 'Testing…';
@@ -173,18 +188,42 @@ export class SettingsPanel {
   }
 }
 
+// ---- form helpers ------------------------------------------------------------------------------
+
+/**
+ * @param {string} title Legend text.
+ * @param {...any} children Fields; null entries are skipped.
+ * @returns {HTMLFieldSetElement}
+ */
 function group(title, ...children) {
   return h('fieldset', { class: 'ai-group' }, h('legend', { class: 'ai-group__title' }, title), children);
 }
 
+/**
+ * Labeled control.
+ * @param {string} label
+ * @param {Node} control
+ * @param {...any} extra Hints shown under the control.
+ * @returns {HTMLLabelElement}
+ */
 function field(label, control, ...extra) {
   return h('label', { class: 'ai-field' }, h('span', { class: 'ai-field__label' }, label), control, extra);
 }
 
+/**
+ * @param {string} text
+ * @returns {HTMLParagraphElement} Small explanatory text.
+ */
 function hint(text) {
   return h('p', { class: 'ai-field__hint' }, text);
 }
 
+/**
+ * @param {Array<[string, string]>} options [value, label] pairs.
+ * @param {string} value Selected value.
+ * @param {(value: string) => void} onChange
+ * @returns {HTMLSelectElement}
+ */
 function select(options, value, onChange) {
   const el = h(
     'select',
@@ -195,10 +234,23 @@ function select(options, value, onChange) {
   return el;
 }
 
+/**
+ * Text input (or another type via `props.type`) that reports committed changes.
+ * @param {Record<string, any>} props Attributes, e.g. `value`, `placeholder`, `type`.
+ * @param {(value: string) => void} onChange Called on `change` (blur or Enter), not every keystroke.
+ * @returns {HTMLInputElement}
+ */
 function input(props, onChange) {
   return h('input', { class: 'ai-control', type: 'text', ...props, onchange: (event) => onChange(event.target.value) });
 }
 
+/**
+ * @param {string} label
+ * @param {boolean} checked
+ * @param {boolean} disabled
+ * @param {(checked: boolean) => void} onChange
+ * @returns {HTMLLabelElement}
+ */
 function checkbox(label, checked, disabled, onChange) {
   return h(
     'label',
@@ -208,6 +260,13 @@ function checkbox(label, checked, disabled, onChange) {
   );
 }
 
+/**
+ * @param {unknown} value
+ * @param {number} min
+ * @param {number} max
+ * @param {number} fallback Used when `value` isn't a number.
+ * @returns {number}
+ */
 function clampNumber(value, min, max, fallback) {
   const n = Number(value);
   return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;

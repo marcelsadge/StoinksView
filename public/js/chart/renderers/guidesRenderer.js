@@ -3,6 +3,14 @@
  * crosshair and centered status messages.
  */
 
+/** @typedef {import('../StockChart.js').RenderEnv} RenderEnv */
+/** @typedef {import('../StockChart.js').Rect} Rect */
+
+/**
+ * Robinhood's dotted previous-close line across the plot.
+ * @param {RenderEnv} env
+ * @param {number} value Price of the line; nothing is drawn if it's off the plot.
+ */
 export function drawReferenceLine({ ctx, plot, yScale, theme }, value) {
   const y = Math.round(yScale.map(value)) + 0.5;
   if (y < plot.top - 1 || y > plot.bottom + 1) return;
@@ -18,6 +26,11 @@ export function drawReferenceLine({ ctx, plot, yScale, theme }, value) {
   ctx.restore();
 }
 
+/**
+ * Horizontal grid lines with price labels in the right-hand gutter.
+ * @param {RenderEnv} env
+ * @param {number[]} ticks Prices to draw lines at (evenly spaced, see `niceTicks`).
+ */
 export function drawGrid({ ctx, plot, yScale, theme, formatAxisPrice }, ticks) {
   const step = ticks.length > 1 ? ticks[1] - ticks[0] : 1;
   ctx.save();
@@ -39,6 +52,11 @@ export function drawGrid({ ctx, plot, yScale, theme, formatAxisPrice }, ticks) {
   ctx.restore();
 }
 
+/**
+ * Two to six evenly spaced time labels along the bottom edge.
+ * @param {RenderEnv} env
+ * @param {(t: number) => string} formatAxisTime Label for a bar time.
+ */
 export function drawTimeAxis({ ctx, plot, xScale, points, theme, height }, formatAxisTime) {
   const n = points.length;
   if (n < 2) return;
@@ -55,6 +73,11 @@ export function drawTimeAxis({ ctx, plot, xScale, points, theme, height }, forma
   ctx.restore();
 }
 
+/**
+ * Volume bars scaled to the largest bar, colored by each bar's direction.
+ * @param {RenderEnv} env
+ * @param {Rect} rect Volume area below the price plot.
+ */
 export function drawVolume({ ctx, xScale, points, theme, hoverIndex }, rect) {
   let max = 0;
   for (const p of points) if (p.v > max) max = p.v;
@@ -73,6 +96,13 @@ export function drawVolume({ ctx, xScale, points, theme, hoverIndex }, rect) {
   ctx.restore();
 }
 
+/**
+ * Scrub cursor: vertical line, time label above the plot and a dot on the close.
+ * @param {RenderEnv} env
+ * @param {number} index Hovered bar index.
+ * @param {string} color Dot color (matches the price line).
+ * @param {string} label Time label text.
+ */
 export function drawCrosshair({ ctx, plot, xScale, yScale, points, theme, width }, index, color, label) {
   const point = points[index];
   const x = Math.round(xScale.map(index)) + 0.5;
@@ -103,6 +133,11 @@ export function drawCrosshair({ ctx, plot, xScale, yScale, points, theme, width 
   ctx.restore();
 }
 
+/**
+ * Centered status text.
+ * @param {RenderEnv} env
+ * @param {string} text
+ */
 export function drawMessage({ ctx, width, height, theme }, text) {
   ctx.save();
   ctx.fillStyle = theme.text;

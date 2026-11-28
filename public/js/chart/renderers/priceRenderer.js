@@ -4,8 +4,18 @@ import { toRgba } from '../colors.js';
  * Draws the price itself: Robinhood-style line (dimmed to the right of the cursor while
  * scrubbing), area, or candlesticks. `env` = { ctx, points, xScale, yScale, plot, theme, hoverIndex }.
  */
+
+/** @typedef {import('../StockChart.js').RenderEnv} RenderEnv */
+
+/** Opacity of the part of the chart to the right of the cursor while scrubbing. */
 const DIMMED_ALPHA = 0.3;
 
+/**
+ * Close-price line. A single bar is drawn as a dot.
+ * @param {RenderEnv} env
+ * @param {string} color Line color (green or red by trend).
+ * @param {number} [lineWidth=2] In CSS pixels.
+ */
 export function drawLineSeries(env, color, lineWidth = 2) {
   const { ctx, points, xScale, yScale, hoverIndex } = env;
   if (points.length === 1) {
@@ -21,6 +31,15 @@ export function drawLineSeries(env, color, lineWidth = 2) {
   if (split < lastIndex) strokeRange(env, split, lastIndex, color, lineWidth, DIMMED_ALPHA);
 }
 
+/**
+ * Stroke the close line between two bar indexes (inclusive).
+ * @param {RenderEnv} env
+ * @param {number} from
+ * @param {number} to
+ * @param {string} color
+ * @param {number} lineWidth
+ * @param {number} alpha Opacity, 0–1.
+ */
 function strokeRange({ ctx, points, xScale, yScale }, from, to, color, lineWidth, alpha) {
   ctx.save();
   ctx.globalAlpha = alpha;
@@ -39,6 +58,11 @@ function strokeRange({ ctx, points, xScale, yScale }, from, to, color, lineWidth
   ctx.restore();
 }
 
+/**
+ * Close-price line over a gradient fill that fades toward the bottom of the plot.
+ * @param {RenderEnv} env
+ * @param {string} color Line and fill color.
+ */
 export function drawAreaSeries(env, color) {
   const { ctx, points, xScale, yScale, plot } = env;
   if (points.length > 1) {
@@ -58,6 +82,10 @@ export function drawAreaSeries(env, color) {
   drawLineSeries(env, color);
 }
 
+/**
+ * OHLC candlesticks, green when the bar closed at or above its open and red otherwise.
+ * @param {RenderEnv} env
+ */
 export function drawCandles(env) {
   const { ctx, points, xScale, yScale, theme, hoverIndex } = env;
   const step = Math.abs(xScale.map(1) - xScale.map(0));

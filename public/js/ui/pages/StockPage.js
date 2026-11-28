@@ -19,7 +19,15 @@ import { ChartStatus } from '../components/ChartStatus.js';
 import { OverlayLegend } from '../components/OverlayLegend.js';
 import { OrderPanel } from '../components/OrderPanel.js';
 
+/** @typedef {import('../../services/marketData/seriesUtils.js').Series} Series */
+/** @typedef {import('../../services/marketData/seriesUtils.js').SeriesSummary} SeriesSummary */
+/** @typedef {import('../../services/marketData/seriesUtils.js').Quote} Quote */
+/** @typedef {import('../../services/marketData/MarketDataService.js').StockStats} StockStats */
+/** @typedef {import('../../services/marketData/MarketDataService.js').LiveUpdate} LiveUpdate */
+
+/** The badge says "Real-time" while the last tick is younger than this. */
 const LIVE_BADGE_WINDOW_MS = 90_000;
+/** Labels of the Key statistics grid, in the order `#renderStats` fills them. */
 const STAT_LABELS = ['Open', 'High today', 'Low today', 'Previous close', 'Volume', 'Avg. volume (30D)', '52 Week high', '52 Week low'];
 
 /**
@@ -29,17 +37,35 @@ const STAT_LABELS = ['Open', 'High today', 'Low today', 'Previous close', 'Volum
  * comes from the store, so changes made by the AI assistant (through ChartController) appear here.
  */
 export class StockPage {
+  /** @type {Array<() => void>} Unsubscribe functions. */
   #offs = [];
   #timer = 0;
+  /** Incremented per load, so responses to superseded requests are ignored. */
   #loadToken = 0;
+  /** @type {AbortController | null} */
   #abort = null;
+  /** @type {Series | null} Bars on screen. */
   #series = null;
+  /** @type {SeriesSummary | null} */
   #summary = null;
+  /** @type {Quote | null} */
   #quote = null;
+  /** @type {StockStats | null} */
   #stats = null;
+  /** Other timeframes are prefetched once, after the first successful load. */
   #prefetched = false;
+  /** The latest background refresh failed (older data is still showing). */
   #refreshFailed = false;
 
+  /**
+   * @param {object} deps
+   * @param {string} deps.symbol Upper-case ticker from the route.
+   * @param {import('../../core/Store.js').Store} deps.store Timeframe, chart type/options and overlays.
+   * @param {import('../../services/marketData/MarketDataService.js').MarketDataService} deps.marketData
+   * @param {import('../../services/PortfolioService.js').PortfolioService} deps.portfolio
+   * @param {import('../../services/WatchlistService.js').WatchlistService} deps.watchlist
+   * @param {import('../../chart/ChartController.js').ChartController} deps.controller Used for chart changes, like the AI.
+   */
   constructor({ symbol, store, marketData, portfolio, watchlist, controller }) {
     this.symbol = symbol;
     this.store = store;
@@ -50,6 +76,11 @@ export class StockPage {
     this.info = getTicker(symbol);
   }
 
+  /**
+   * Render the page, subscribe to store changes and live ticks, start loading, and refresh every
+   * {@link REFRESH_INTERVAL_MS} while the tab is visible.
+   * @param {HTMLElement} root
+   */
   mount(root) {
     const priceFormat = (value) => formatPrice(value, this.#series?.currency);
     this.header = new PriceHeader({ title: this.info.unknown ? this.symbol : this.info.name });
@@ -130,6 +161,7 @@ export class StockPage {
     }, REFRESH_INTERVAL_MS);
   }
 
+  /** Stop the refresh timer, cancel requests and unsubscribe. */
   unmount() {
     window.clearInterval(this.#timer);
     this.#abort?.abort();
@@ -140,6 +172,12 @@ export class StockPage {
 
   // ---- loading -----------------------------------------------------------------------------
 
+  /**
+   * Load bars for the current timeframe. Cached bars render immediately; otherwise the chart shows
+   * the loading skeleton (first load) or dims under a progress bar (switching timeframe).
+   * @param {object} [options]
+   * @param {boolean} [options.background=false] Periodic refresh: no loading state, and a failure keeps the current chart.
+   */
   async #loadSeries({ background = false } = {}) {
     const token = ++this.#loadToken;
     this.#abort?.abort(); // a newer request supersedes the previous one
@@ -171,6 +209,7 @@ export class StockPage {
     }
   }
 
+  /** Load the quote (order card, position, extended hours) and the key statistics. Failures are quiet. */
   async #loadQuoteAndStats() {
     try {
       this.#applyQuote(await this.marketData.getQuote(this.symbol));
@@ -185,6 +224,11 @@ export class StockPage {
     }
   }
 
+  /**
+   * Display loaded bars. Same timeframe and baseline → update points in place (keeps the hover);
+   * otherwise re-render the chart.
+   * @param {Series} series
+   */
   #show(series) {
     const previous = this.#series;
     const sameView =
@@ -205,6 +249,11 @@ export class StockPage {
     this.chartStatus.set('ready');
   }
 
+  /**
+   * Unknown symbol → "couldn't find" message instead of the chart; anything else → error state with
+   * Retry (no Retry when the server isn't running).
+   * @param {Error & { status?: number, code?: string }} error
+   */
   #showError(error) {
     if (error.status === 404 || error.code === 'NOT_FOUND') {
       this.#setNotFound(`We couldn't find a stock with the symbol "${this.symbol}".`);
@@ -216,6 +265,7 @@ export class StockPage {
 
   // ---- rendering ---------------------------------------------------------------------------
 
+  /** Hand the bars, baseline and timeframe formatters to the chart. */
   #renderSeries() {
     const series = this.#series;
     const tf = getTimeframe(series.timeframe);
@@ -234,6 +284,7 @@ export class StockPage {
     this.legend.setValues(this.chart.overlayValuesAt());
   }
 
+  /** Price, change for the range, page trend color and source badge. */
   #renderHeader() {
     const tf = getTimeframe(this.#series.timeframe);
     this.header.setCurrency(this.#series.currency);
@@ -248,6 +299,11 @@ export class StockPage {
     this.#renderBadge();
   }
 
+  /**
+   * A tick arrived: update the quote-driven parts, and if it changed the series on screen, the
+   * chart, header (with a flash), legend values and day statistics.
+   * @param {LiveUpdate} update
+   */
   #onLiveUpdate({ quote, timeframes }) {
     this.#applyQuote(quote);
     if (!this.#series || !timeframes.includes(this.#series.timeframe)) return;
@@ -264,6 +320,10 @@ export class StockPage {
     }
   }
 
+  /**
+   * Order card price, extended-hours line and position card.
+   * @param {Quote | null} quote
+   */
   #applyQuote(quote) {
     if (!quote) return;
     this.#quote = quote;
@@ -272,6 +332,7 @@ export class StockPage {
     this.#renderPosition();
   }
 
+  /** Data source badge on the chart: "Real-time", "as of …", or "Simulated", plus "refresh failed". */
   #renderBadge() {
     const series = this.#series;
     if (!series) {
@@ -292,6 +353,7 @@ export class StockPage {
     this.sourceBadge.textContent = text;
   }
 
+  /** Apply the chart type and options from the store to the controls and the chart. */
   #applyChartSettings() {
     const type = this.store.get('chartType');
     const options = this.store.get('chartOptions');
@@ -301,6 +363,7 @@ export class StockPage {
     if (this.#series && this.#summary) this.#renderSeries();
   }
 
+  /** Show this symbol's overlays from the store on the chart and in the legend. */
   #applyOverlays() {
     const specs = this.controller.overlaysFor(this.symbol);
     this.chart.setOverlays(specs);
@@ -308,6 +371,10 @@ export class StockPage {
     this.legend.setValues(this.chart.overlayValuesAt());
   }
 
+  /**
+   * Chart scrub: preview the hovered bar's price and indicator values, or restore them.
+   * @param {{ index: number, point: import('../../services/marketData/seriesUtils.js').Bar } | null} hover
+   */
   #onHover(hover) {
     if (!hover || !this.#summary) {
       this.header.clearPreview();
@@ -320,17 +387,25 @@ export class StockPage {
     this.legend.setValues(this.chart.overlayValuesAt(hover.index));
   }
 
+  /**
+   * Replace the chart with a message, or bring the chart back.
+   * @param {string | null} message Null shows the chart.
+   */
   #setNotFound(message) {
     this.notFound.hidden = !message;
     this.notFound.textContent = message ?? '';
     this.chartSection.hidden = Boolean(message);
   }
 
+  /** Watchlist button label. */
   #syncWatchButton() {
     this.watchButton.textContent = this.watchlist.has(this.symbol) ? 'Remove from Watchlist' : 'Add to Watchlist';
   }
 
-  /** stats: object → values; undefined → loading skeleton; null → unavailable. */
+  /**
+   * Key statistics grid.
+   * @param {StockStats | null | undefined} stats Values; `undefined` shows a loading skeleton; `null` shows "unavailable".
+   */
   #renderStats(stats) {
     if (stats === null) {
       this.statsGrid.replaceChildren(h('p', { class: 'stats-unavailable' }, 'Statistics are unavailable right now.'));
@@ -361,6 +436,7 @@ export class StockPage {
     );
   }
 
+  /** "Your position" cards (market value, returns, average cost); hidden without a position or price. */
   #renderPosition() {
     const position = this.portfolio.getPosition(this.symbol);
     const quote = this.#quote;
@@ -406,6 +482,7 @@ export class StockPage {
     );
   }
 
+  /** @returns {HTMLElement} "About" section from the ticker catalog. */
   #aboutSection() {
     const info = this.info;
     const facts = [

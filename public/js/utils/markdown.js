@@ -5,10 +5,20 @@
 
 const ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 
+/**
+ * Escape the five HTML-significant characters.
+ * @param {unknown} text Converted to a string first.
+ * @returns {string} Text that is safe to insert as HTML or in a quoted attribute.
+ */
 export function escapeHtml(text) {
   return String(text).replace(/[&<>"']/g, (ch) => ESCAPES[ch]);
 }
 
+/**
+ * Render inline Markdown (code, bold, italics, strikethrough, http(s) links) inside one line.
+ * @param {string} text Raw (unescaped) text.
+ * @returns {string} Safe HTML.
+ */
 function renderInline(text) {
   let html = escapeHtml(text);
   const codeSpans = [];
@@ -38,6 +48,12 @@ const ORDERED = /^\s*\d+[.)]\s+/;
 const TABLE_ROW = /^\s*\|.*\|\s*$/;
 const TABLE_DIVIDER = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
 
+/**
+ * Whether a line begins a new block, which ends the paragraph before it.
+ * @param {string} line
+ * @param {string | undefined} next The following line (needed to recognize a table header).
+ * @returns {boolean}
+ */
 function isBlockStart(line, next) {
   return (
     FENCE.test(line) ||
@@ -50,10 +66,21 @@ function isBlockStart(line, next) {
   );
 }
 
+/**
+ * Split a Markdown table row into trimmed cell texts.
+ * @param {string} line e.g. `| a | b |`.
+ * @returns {string[]}
+ */
 function splitRow(line) {
   return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((cell) => cell.trim());
 }
 
+/**
+ * Render a Markdown document to safe HTML. Tolerates partial input (an unclosed code fence while
+ * the reply is still streaming renders as a code block).
+ * @param {string | null | undefined} source Markdown text.
+ * @returns {string} HTML; all source text is escaped.
+ */
 export function renderMarkdown(source) {
   const lines = String(source ?? '').replace(/\r\n?/g, '\n').split('\n');
   const out = [];

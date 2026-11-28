@@ -11,17 +11,38 @@ const VALID_INTERVALS = new Set(['1m', '2m', '5m', '15m', '30m', '60m', '90m', '
 const SYMBOL_PATTERN = /^[A-Z0-9.\-^=]{1,15}$/;
 const MAX_SYMBOLS = 100;
 
+/** @typedef {import('node:http').IncomingMessage} IncomingMessage */
+/** @typedef {import('node:http').ServerResponse} ServerResponse */
+
+/**
+ * Read and validate `range` and `interval` from the query string.
+ * @param {URL} url
+ * @param {{ range: string, interval: string }} defaults Used for missing parameters.
+ * @returns {{ range: string, interval: string } | null} Null if either value isn't allowed.
+ */
 function readRange(url, defaults) {
   const range = url.searchParams.get('range') ?? defaults.range;
   const interval = url.searchParams.get('interval') ?? defaults.interval;
   return VALID_RANGES.has(range) && VALID_INTERVALS.has(interval) ? { range, interval } : null;
 }
 
+/**
+ * Pass an upstream failure on with a matching status: 404, 429 and 504 are kept, anything else is 502.
+ * @param {ServerResponse} res
+ * @param {Error & { status?: number }} error
+ */
 function sendUpstreamError(res, error) {
   const status = error.status === 404 ? 404 : error.status === 429 ? 429 : error.status === 504 ? 504 : 502;
   sendJson(res, status, { error: error.message });
 }
 
+/**
+ * `GET /api/market/chart/:symbol` → bars and quote fields. 400 for an invalid symbol, range or interval.
+ * @param {IncomingMessage} req
+ * @param {ServerResponse} res
+ * @param {URL} url Parsed request URL.
+ * @returns {Promise<void>}
+ */
 export async function handleChart(req, res, url) {
   if (req.method !== 'GET') return sendJson(res, 405, { error: 'Method not allowed' });
   let symbol;
@@ -41,6 +62,13 @@ export async function handleChart(req, res, url) {
   }
 }
 
+/**
+ * `GET /api/market/quotes?symbols=A,B,…` → quotes and sparklines for 1–100 symbols.
+ * @param {IncomingMessage} req
+ * @param {ServerResponse} res
+ * @param {URL} url Parsed request URL.
+ * @returns {Promise<void>}
+ */
 export async function handleQuotes(req, res, url) {
   if (req.method !== 'GET') return sendJson(res, 405, { error: 'Method not allowed' });
   const symbols = (url.searchParams.get('symbols') ?? '')

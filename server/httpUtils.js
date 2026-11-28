@@ -1,5 +1,14 @@
 /** Small HTTP helpers shared by the server modules. */
 
+/** @typedef {import('node:http').IncomingMessage} IncomingMessage */
+/** @typedef {import('node:http').ServerResponse} ServerResponse */
+
+/**
+ * Send a JSON response (never cached).
+ * @param {ServerResponse} res
+ * @param {number} status HTTP status.
+ * @param {unknown} body Serialized with `JSON.stringify`.
+ */
 export function sendJson(res, status, body) {
   const payload = JSON.stringify(body);
   res.writeHead(status, {
@@ -10,6 +19,13 @@ export function sendJson(res, status, body) {
   res.end(payload);
 }
 
+/**
+ * Read a whole request body.
+ * @param {IncomingMessage} req
+ * @param {number} [limitBytes=5242880] Maximum size (5 MB).
+ * @returns {Promise<Buffer>}
+ * @throws {Error} With `status: 413` (and the request destroyed) if the body is too large.
+ */
 export function readBody(req, limitBytes = 5 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     const chunks = [];
@@ -31,6 +47,8 @@ export function readBody(req, limitBytes = 5 * 1024 * 1024) {
 /**
  * The API is meant for this app only: reject requests that a browser marks as coming from another
  * site, so other web pages can't use the proxies through your browser.
+ * @param {IncomingMessage} req
+ * @returns {boolean} False for cross-site browser requests (by `Sec-Fetch-Site` or `Origin`).
  */
 export function isSameOrigin(req) {
   const site = req.headers['sec-fetch-site'];
