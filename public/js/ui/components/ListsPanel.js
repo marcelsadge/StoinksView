@@ -1,7 +1,7 @@
 import { h, setTrendClass } from '../dom.js';
 import { createSparkline } from './Sparkline.js';
 import { getTicker } from '../../data/tickers.js';
-import { formatPercent, formatPrice, formatShares } from '../../utils/format.js';
+import { formatPercent, formatPrice } from '../../utils/format.js';
 
 /** @typedef {import('../../services/marketData/seriesUtils.js').Quote} Quote */
 
@@ -16,8 +16,8 @@ import { formatPercent, formatPrice, formatShares } from '../../utils/format.js'
  */
 
 /**
- * Right-hand "Stocks" (positions) and "Watchlist" card on the home page. All rows load through one
- * batched quote request, then follow real-time ticks. Rows show a skeleton until real data arrives.
+ * Right-hand "Watchlist" card on the home page. All rows load through one batched quote request,
+ * then follow real-time ticks. Rows show a skeleton until real data arrives.
  */
 export class ListsPanel {
   /** @type {Row[]} */
@@ -27,23 +27,18 @@ export class ListsPanel {
   #unwatch = () => {};
 
   /**
-   * Builds the card immediately and rebuilds it whenever positions or the watchlist change.
+   * Builds the card immediately and rebuilds it whenever the watchlist changes.
    * @param {object} deps
-   * @param {import('../../services/PortfolioService.js').PortfolioService} deps.portfolio
    * @param {import('../../services/WatchlistService.js').WatchlistService} deps.watchlist
    * @param {import('../../services/marketData/MarketDataService.js').MarketDataService} deps.marketData
    * @param {(symbol: string) => void} [deps.onPreview] A row was hovered (preload its chart).
    */
-  constructor({ portfolio, watchlist, marketData, onPreview }) {
-    this.portfolio = portfolio;
+  constructor({ watchlist, marketData, onPreview }) {
     this.watchlist = watchlist;
     this.marketData = marketData;
     this.onPreview = onPreview;
     this.el = h('div', { class: 'lists-card' });
-    this.#offs.push(
-      portfolio.on('change', () => this.#build()),
-      watchlist.on('change', () => this.#build()),
-    );
+    this.#offs.push(watchlist.on('change', () => this.#build()));
     this.#build();
   }
 
@@ -58,18 +53,11 @@ export class ListsPanel {
     for (const off of this.#offs) off();
   }
 
-  /** Render both lists, subscribe to their symbols' ticks, and load quotes. */
+  /** Render the watchlist, subscribe to its symbols' ticks, and load quotes. */
   #build() {
     this.#rows = [];
-    const positions = this.portfolio.positions();
     const watched = this.watchlist.list();
-    const children = [h('div', { class: 'lists-card__header' }, 'Stocks')];
-    if (positions.length) {
-      for (const p of positions) children.push(this.#row(p.symbol, `${formatShares(p.shares)} share${p.shares === 1 ? '' : 's'}`));
-    } else {
-      children.push(h('p', { class: 'lists-card__empty' }, 'No positions yet. Buy a stock and it shows up here.'));
-    }
-    children.push(h('div', { class: 'lists-card__header lists-card__header--sub' }, 'Watchlist'));
+    const children = [h('div', { class: 'lists-card__header' }, 'Watchlist')];
     if (watched.length) {
       for (const symbol of watched) children.push(this.#row(symbol, getTicker(symbol).name));
     } else {
@@ -90,7 +78,7 @@ export class ListsPanel {
   /**
    * Create a row (linking to the stock page) and register it in `#rows`.
    * @param {string} symbol
-   * @param {string} subtitle Share count or company name.
+   * @param {string} subtitle Company name.
    * @returns {HTMLAnchorElement}
    */
   #row(symbol, subtitle) {

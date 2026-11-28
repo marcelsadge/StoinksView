@@ -1,11 +1,12 @@
 /**
- * Tickers served from TradingView instead of Yahoo Finance (Yahoo doesn't carry them): US Treasury
- * yields and the US policy interest rate. The chart and quote routes call into this module for
- * these symbols and get the same response shapes as Yahoo symbols, so the front end treats them
- * like any other ticker.
+ * Tickers served from TradingView instead of Yahoo Finance: US Treasury yields, the US policy
+ * interest rate and Bitcoin. The chart and quote routes call into this module for these symbols
+ * and get the same response shapes as Yahoo symbols, so the front end treats them like any other
+ * ticker.
  *
- * Values are percentages, so responses use the pseudo-currency `%` (the front end formats it as a
- * percent instead of dollars). TradingView's free feed has no volume for these.
+ * Rates are percentages, so their responses use the pseudo-currency `%` (the front end formats it
+ * as a percent instead of dollars); TradingView's free feed has no volume for them. Bitcoin is
+ * priced in US dollars and trades around the clock, so its 1D range is the last 24 hours.
  */
 
 import { getTradingViewHistory } from './tradingView.js';
@@ -14,8 +15,9 @@ import { UpstreamError } from './yahooFinance.js';
 /**
  * App symbol → TradingView symbol. `stepped` series (economic data, published on a schedule) only
  * have a value on each announcement date; they're drawn as a flat line between announcements on
- * the bar times of `TVC:US02Y`, which trades on the same calendar.
- * @type {Record<string, { tv: string, name: string, stepped?: boolean }>}
+ * the bar times of `TVC:US02Y`, which trades on the same calendar. `currency` defaults to `%`
+ * and `type` to `RATE`; `allDay` tickers trade 24/7 (1D = last 24 hours, 1W = last 5 × 24 hours).
+ * @type {Record<string, { tv: string, name: string, stepped?: boolean, currency?: string, type?: string, allDay?: boolean }>}
  */
 export const TRADINGVIEW_TICKERS = {
   US02Y: { tv: 'TVC:US02Y', name: 'US 2-Year Treasury Yield' },
@@ -23,6 +25,7 @@ export const TRADINGVIEW_TICKERS = {
   US10Y: { tv: 'TVC:US10Y', name: 'US 10-Year Treasury Yield' },
   US30Y: { tv: 'TVC:US30Y', name: 'US 30-Year Treasury Yield' },
   USINTR: { tv: 'ECONOMICS:USINTR', name: 'US Interest Rate', stepped: true },
+  BTCUSD: { tv: 'COINBASE:BTCUSD', name: 'Bitcoin', currency: 'USD', type: 'CRYPTOCURRENCY', allDay: true },
 };
 
 /** Bar times for stepped series. */
@@ -118,12 +121,19 @@ const nyDate = (t) => dateFormatter.format(t);
 /**
  * Index of the first bar inside a Yahoo-style range ending at the newest bar.
  * `1d` = the newest trading day, `5d` = the newest five trading days, others are calendar spans.
+ * For tickers that trade around the clock, `1d` and `5d` are the last 24 hours and 5 × 24 hours.
  * @param {Array<{ t: number }>} bars Oldest first, non-empty.
  * @param {string} range
+ * @param {boolean} [allDay=false] The ticker trades 24/7.
  * @returns {number}
  */
-function windowStart(bars, range) {
+function windowStart(bars, range, allDay = false) {
   if (range === 'max') return 0;
+  if (allDay && (range === '1d' || range === '5d')) {
+    const start = bars[bars.length - 1].t - (range === '1d' ? 1 : 5) * DAY_MS;
+    const i = bars.findIndex((b) => b.t > start);
+    return i < 0 ? bars.length - 1 : i;
+  }
   if (range === '1d' || range === '5d') {
     const days = [...new Set(bars.map((b) => nyDate(b.t)))];
     const first = days[Math.max(0, days.length - (range === '1d' ? 1 : 5))];
@@ -196,18 +206,19 @@ export function getTradingViewChart(symbol, range, interval) {
   return cached(`${symbol}|${range}|${interval}`, ttl(range), async () => {
     const all = await loadBars(ticker, range, interval);
     if (!all.length) throw new UpstreamError(`No data found for ${symbol}`, 404);
-    const start = windowStart(all, range);
+    const start = windowStart(all, range, ticker.allDay);
     const points = all.slice(start);
     const last = points[points.length - 1];
     const previousClose = start > 0 ? all[start - 1].c : null;
     const change = previousClose === null ? null : last.c - previousClose;
     const today = range === '1d' ? points : null;
+    const volume = today ? today.reduce((sum, p) => sum + (p.v || 0), 0) : 0;
     return {
       symbol,
       name: ticker.name,
-      currency: '%',
+      currency: ticker.currency ?? '%',
       exchange: ticker.tv.split(':')[0],
-      instrumentType: 'RATE',
+      instrumentType: ticker.type ?? 'RATE',
       timezone: TIMEZONE,
       price: last.c,
       previousClose,
@@ -215,7 +226,7 @@ export function getTradingViewChart(symbol, range, interval) {
       changePercent: change !== null && previousClose ? (change / previousClose) * 100 : null,
       dayHigh: today ? Math.max(...today.map((p) => p.h)) : null,
       dayLow: today ? Math.min(...today.map((p) => p.l)) : null,
-      volume: null,
+      volume: volume || null,
       marketTime: last.t,
       fiftyTwoWeekHigh: null,
       fiftyTwoWeekLow: null,

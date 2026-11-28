@@ -56,8 +56,10 @@ export const MOVING_AVERAGE_TIMEFRAME = {
 /** Moving average lengths (in trading days) shown on every stock page. */
 export const MOVING_AVERAGE_PERIODS = [50, 100, 200, 350];
 
-/** Ticker shown on the home page chart. */
-export const HOME_SYMBOL = 'SPY';
+/** Tickers the home page chart can switch between (the toggle next to its title), default first. */
+export const HOME_SYMBOLS = ['SPY', 'BTCUSD'];
+/** Ticker shown on the home page chart until the user picks another one of {@link HOME_SYMBOLS}. */
+export const HOME_SYMBOL = HOME_SYMBOLS[0];
 
 /**
  * A chart indicator the user can switch on from the Indicators panel, drawn on every chart (home
@@ -97,7 +99,7 @@ export const INDICATOR_PRESETS = [
     description: 'M2 money supply of 18 major economies in USD, shifted 12 weeks forward. Scaled to fit the chart.',
     source: 'global-m2',
     offsetDays: 12 * 7,
-    lines: [{ label: 'Global M2 (12W)', color: '#4DB6AC' }],
+    lines: [{ label: 'Global M2 (12W)', color: '#2962FF' }],
   },
 ];
 
@@ -154,17 +156,6 @@ export const PRICE_STREAM_URL = 'wss://streamer.finance.yahoo.com/?version=2';
 /** Timeframes loaded in the background once a stock page has rendered, so switching is instant. */
 export const PREFETCH_TIMEFRAMES = ['1W', '1M', '3M', '1Y'];
 
-/** Paper-trading cash for a fresh portfolio, in USD. */
-export const STARTING_CASH = 10_000;
-/**
- * Starter holdings bought at current prices the first time the portfolio is created.
- * @type {{ symbol: string, shares: number }[]}
- */
-export const SEED_POSITIONS = [
-  { symbol: 'AAPL', shares: 12 },
-  { symbol: 'NVDA', shares: 25 },
-  { symbol: 'TSLA', shares: 4 },
-];
 /** Symbols in the watchlist of a first-time visitor. */
 export const DEFAULT_WATCHLIST = ['MSFT', 'AMZN', 'GOOGL', 'META', 'NFLX', 'AMD', 'SPY', 'QQQ'];
 

@@ -1,4 +1,4 @@
-import { h, setTrendClass } from '../dom.js';
+import { h } from '../dom.js';
 import { MOVING_AVERAGE_TIMEFRAME, REFRESH_INTERVAL_MS, getTimeframe } from '../../config.js';
 import { getTicker } from '../../data/tickers.js';
 import { StockChart } from '../../chart/StockChart.js';
@@ -8,11 +8,9 @@ import { loadMacroSeriesFor } from '../../services/macroData.js';
 import {
   formatAxisPrice,
   formatAxisTime,
-  formatChange,
   formatChartTime,
   formatCompact,
   formatPrice,
-  formatShares,
 } from '../../utils/format.js';
 import { PriceHeader } from '../components/PriceHeader.js';
 import { TimeframeBar } from '../components/TimeframeBar.js';
@@ -20,6 +18,8 @@ import { ChartControls } from '../components/ChartControls.js';
 import { ChartStatus } from '../components/ChartStatus.js';
 import { OverlayLegend } from '../components/OverlayLegend.js';
 import { MovingAveragesPanel } from '../components/MovingAveragesPanel.js';
+import { FullscreenChart } from '../components/FullscreenChart.js';
+import { icon } from '../icons.js';
 
 /** @typedef {import('../../services/marketData/seriesUtils.js').Series} Series */
 /** @typedef {import('../../services/marketData/seriesUtils.js').SeriesSummary} SeriesSummary */
@@ -60,23 +60,25 @@ export class StockPage {
   #unmounted = false;
   /** The latest background refresh failed (older data is still showing). */
   #refreshFailed = false;
+  /** @type {FullscreenChart | null} Open fullscreen view, fed the same data as the page chart. */
+  #fullscreen = null;
 
   /**
    * @param {object} deps
    * @param {string} deps.symbol Upper-case ticker from the route.
    * @param {import('../../core/Store.js').Store} deps.store Timeframe, chart type/options and overlays.
    * @param {import('../../services/marketData/MarketDataService.js').MarketDataService} deps.marketData
-   * @param {import('../../services/PortfolioService.js').PortfolioService} deps.portfolio
    * @param {import('../../services/WatchlistService.js').WatchlistService} deps.watchlist
    * @param {import('../../chart/ChartController.js').ChartController} deps.controller Used for chart changes, like the AI.
+   * @param {import('../components/IndicatorsSidebar.js').IndicatorsSidebar} [deps.indicatorsPanel] Stays usable beside the fullscreen chart.
    */
-  constructor({ symbol, store, marketData, portfolio, watchlist, controller }) {
+  constructor({ symbol, store, marketData, watchlist, controller, indicatorsPanel }) {
     this.symbol = symbol;
     this.store = store;
     this.marketData = marketData;
-    this.portfolio = portfolio;
     this.watchlist = watchlist;
     this.controller = controller;
+    this.indicatorsPanel = indicatorsPanel;
     this.info = getTicker(symbol);
   }
 
@@ -96,7 +98,15 @@ export class StockPage {
     });
     this.chartHost = h('div', { class: 'chart-host' });
     this.sourceBadge = h('span', { class: 'data-badge', hidden: true });
-    this.chartFrame = h('div', { class: 'chart-frame' }, this.chartHost, this.sourceBadge);
+    this.fullscreenButton = h('button', {
+      class: 'chart-expand',
+      type: 'button',
+      title: 'Full screen chart',
+      'aria-label': 'Open full screen chart',
+      html: icon('expand', 16),
+      onclick: () => this.#openFullscreen(),
+    });
+    this.chartFrame = h('div', { class: 'chart-frame' }, this.chartHost, this.sourceBadge, this.fullscreenButton);
     this.chartStatus = new ChartStatus(this.chartFrame, { onRetry: () => this.#loadSeries() });
     this.controls = new ChartControls({
       type: this.store.get('chartType'),
@@ -112,7 +122,6 @@ export class StockPage {
     });
     this.chartSection = h('div', { class: 'chart-section' }, this.legend.el, this.chartFrame, this.timeframeBar.el);
     this.notFound = h('div', { class: 'page-message', hidden: true });
-    this.positionSection = h('section', { class: 'section', hidden: true });
     this.statsGrid = h('div', { class: 'stats-grid' });
     this.movingAverages = new MovingAveragesPanel({ symbol: this.symbol, marketData: this.marketData });
     this.watchButton = h('button', { class: 'btn btn--outline btn--block', type: 'button', onclick: () => this.watchlist.toggle(this.symbol) });
@@ -126,10 +135,9 @@ export class StockPage {
         this.header.el,
         this.notFound,
         this.chartSection,
-        this.positionSection,
         this.#aboutSection(),
         h('section', { class: 'section' }, h('h2', { class: 'section__title' }, 'Key statistics'), this.statsGrid),
-        h('p', { class: 'page-disclaimer' }, 'Market data from Yahoo Finance; real-time where available. StoinksView is for analysis only, and nothing here is financial advice.'),
+        h('p', { class: 'page-disclaimer' }, 'Market data from Yahoo Finance and TradingView; real-time where available. StoinksView is for analysis only, and nothing here is financial advice.'),
       ),
       h('aside', { class: 'page__side' }, h('div', { class: 'side-stack' }, this.movingAverages.el, this.watchButton)),
     );
@@ -145,13 +153,13 @@ export class StockPage {
     this.#offs.push(
       this.store.watch('timeframe', (timeframe) => {
         this.timeframeBar.setActive(timeframe);
+        this.#fullscreen?.setTimeframe(timeframe);
         this.#loadSeries();
       }),
       this.store.watch('chartType', () => this.#applyChartSettings()),
       this.store.watch('chartOptions', () => this.#applyChartSettings()),
       this.store.watch('overlays', () => this.#applyOverlays()),
       this.store.watch('indicators', () => this.#applyOverlays()),
-      this.portfolio.on('change', () => this.#renderPosition()),
       this.watchlist.on('change', () => this.#syncWatchButton()),
       this.marketData.watch([this.symbol], (update) => this.#onLiveUpdate(update)),
       this.marketData.on('stream-status', () => this.#renderBadge()),
@@ -174,6 +182,7 @@ export class StockPage {
   /** Stop the refresh timer, cancel requests and unsubscribe. */
   unmount() {
     this.#unmounted = true;
+    this.#fullscreen?.close();
     window.clearInterval(this.#timer);
     this.#abort?.abort();
     for (const off of this.#offs) off();
@@ -243,8 +252,8 @@ export class StockPage {
     try {
       const daily = await this.marketData.getSeries(this.symbol, MOVING_AVERAGE_TIMEFRAME.id, { priority: 'low' });
       if (this.#unmounted) return;
-      this.chart.setDailyHistory(daily.points);
-      if (!this.chart.isHovering) this.legend.setValues(this.chart.overlayValuesAt());
+      for (const chart of this.#charts()) chart.setDailyHistory(daily.points);
+      this.#refreshLegendValues();
     } catch {
       // indicators stay hidden until a later refresh succeeds
     }
@@ -269,7 +278,7 @@ export class StockPage {
       this.chartStatus.set('error', { message: `No ${getTimeframe(series.timeframe).label} prices for ${this.symbol} right now.` });
       return;
     }
-    if (sameView) this.chart.updatePoints(series.points);
+    if (sameView) for (const chart of this.#charts()) chart.updatePoints(series.points);
     else this.#renderSeries();
     this.#renderHeader();
     this.chartStatus.set('ready');
@@ -296,17 +305,19 @@ export class StockPage {
     const series = this.#series;
     const tf = getTimeframe(series.timeframe);
     const options = this.store.get('chartOptions');
-    this.chart.setFormatters({
-      formatTime: (t) => formatChartTime(t, tf.id),
-      formatAxisTime: (t) => formatAxisTime(t, tf.id),
-      formatAxisPrice: (value, step) => formatAxisPrice(value, step, series.currency),
-    });
-    this.chart.setData({
-      points: series.points,
-      reference: this.#summary.reference,
-      showReference: tf.id === '1D' && options.showPreviousClose,
-      xEnd: tf.id === '1D' ? series.session?.end ?? null : null,
-    });
+    for (const chart of this.#charts()) {
+      chart.setFormatters({
+        formatTime: (t) => formatChartTime(t, tf.id),
+        formatAxisTime: (t) => formatAxisTime(t, tf.id),
+        formatAxisPrice: (value, step) => formatAxisPrice(value, step, series.currency),
+      });
+      chart.setData({
+        points: series.points,
+        reference: this.#summary.reference,
+        showReference: tf.id === '1D' && options.showPreviousClose,
+        xEnd: tf.id === '1D' ? series.session?.end ?? null : null,
+      });
+    }
     this.legend.setValues(this.chart.overlayValuesAt());
   }
 
@@ -322,6 +333,15 @@ export class StockPage {
       label: tf.changeLabel,
     });
     this.el.dataset.trend = this.#summary.trend;
+    this.#fullscreen?.setSummary({
+      value: this.#summary.last.c,
+      change: this.#summary.change,
+      changePct: this.#summary.changePct,
+      label: tf.changeLabel,
+      reference: this.#summary.reference,
+      trend: this.#summary.trend,
+      currency: this.#series.currency,
+    });
     this.#renderBadge();
   }
 
@@ -336,10 +356,10 @@ export class StockPage {
     this.#series = this.marketData.peekSeries(this.symbol, this.#series.timeframe) ?? this.#series;
     const previous = this.#summary?.last.c;
     this.#summary = summarizeSeries(this.#series);
-    this.chart.updatePoints(this.#series.points);
+    for (const chart of this.#charts()) chart.updatePoints(this.#series.points);
     this.#renderHeader();
     this.header.flash(Math.sign(this.#summary.last.c - previous));
-    if (!this.chart.isHovering) this.legend.setValues(this.chart.overlayValuesAt());
+    this.#refreshLegendValues();
     if (this.#stats) {
       this.#stats = { ...this.#stats, high: quote.dayHigh ?? this.#stats.high, low: quote.dayLow ?? this.#stats.low, volume: quote.volume ?? this.#stats.volume };
       this.#renderStats(this.#stats);
@@ -347,7 +367,7 @@ export class StockPage {
   }
 
   /**
-   * Moving-average comparison price, extended-hours line and position card.
+   * Moving-average comparison price and extended-hours line.
    * @param {Quote | null} quote
    */
   #applyQuote(quote) {
@@ -355,7 +375,6 @@ export class StockPage {
     this.#quote = quote;
     this.movingAverages.setPrice(quote.price);
     this.header.setExtended(quote.extended);
-    this.#renderPosition();
   }
 
   /** Data source badge on the chart: "Real-time", "as of …", or "Simulated", plus "refresh failed". */
@@ -368,12 +387,14 @@ export class StockPage {
     this.sourceBadge.hidden = false;
     const live = series.source === 'live' && Date.now() - this.marketData.lastTickAt(this.symbol) < LIVE_BADGE_WINDOW_MS;
     this.sourceBadge.classList.toggle('is-live', live);
+    // Rates and crypto come from TradingView (see server/tradingViewMarket.js), everything else from Yahoo.
+    const provider = this.info.kind === 'rate' || this.info.kind === 'crypto' ? 'TradingView' : 'Yahoo Finance';
     let text;
     if (series.source !== 'live') text = 'Simulated prices (offline demo)';
-    else if (live) text = 'Real-time · Yahoo Finance';
+    else if (live) text = `Real-time · ${provider}`;
     else {
       const asOf = this.#quote?.time ?? series.marketTime ?? series.points.at(-1)?.t;
-      text = `Yahoo Finance · as of ${formatChartTime(asOf, '1W')}`;
+      text = `${provider} · as of ${formatChartTime(asOf, '1W')}`;
     }
     if (this.#refreshFailed) text += ' · refresh failed';
     this.sourceBadge.textContent = text;
@@ -384,17 +405,21 @@ export class StockPage {
     const type = this.store.get('chartType');
     const options = this.store.get('chartOptions');
     this.controls.update({ type, options });
-    this.chart.setType(type);
-    this.chart.setOptions({ showVolume: options.showVolume, showGrid: options.showGrid });
+    this.#fullscreen?.setControls({ type, options });
+    for (const chart of this.#charts()) {
+      chart.setType(type);
+      chart.setOptions({ showVolume: options.showVolume, showGrid: options.showGrid });
+    }
     if (this.#series && this.#summary) this.#renderSeries();
   }
 
   /** Show this symbol's overlays and the active indicators on the chart and in the legend. */
   #applyOverlays() {
     const specs = [...this.controller.overlaysFor(this.symbol), ...indicatorOverlaySpecs(this.store.get('indicators'))];
-    this.chart.setOverlays(specs);
+    for (const chart of this.#charts()) chart.setOverlays(specs);
     this.legend.setOverlays(specs);
     this.legend.setValues(this.chart.overlayValuesAt());
+    this.#fullscreen?.setOverlays(specs);
     this.#loadMacroSeries(specs);
   }
 
@@ -405,9 +430,55 @@ export class StockPage {
   #loadMacroSeries(specs = indicatorOverlaySpecs(this.store.get('indicators'))) {
     loadMacroSeriesFor(specs, (source, points) => {
       if (this.#unmounted) return;
-      this.chart.setMacroSeries(source, points);
-      if (!this.chart.isHovering) this.legend.setValues(this.chart.overlayValuesAt());
+      for (const chart of this.#charts()) chart.setMacroSeries(source, points);
+      this.#refreshLegendValues();
     });
+  }
+
+  /** @returns {StockChart[]} The page chart, plus the fullscreen chart while it's open. */
+  #charts() {
+    return this.#fullscreen?.chart ? [this.chart, this.#fullscreen.chart] : [this.chart];
+  }
+
+  /** Update both legends' indicator values to the newest bar (unless that chart is being scrubbed). */
+  #refreshLegendValues() {
+    if (!this.chart.isHovering) this.legend.setValues(this.chart.overlayValuesAt());
+    if (this.#fullscreen?.chart && !this.#fullscreen.chart.isHovering) this.#fullscreen.legend.setValues(this.#fullscreen.chart.overlayValuesAt());
+  }
+
+  /**
+   * Open the zoomable fullscreen chart and give it everything the page chart has: bars, settings,
+   * overlays, daily history and economic series. From then on every update goes to both charts.
+   */
+  #openFullscreen() {
+    if (this.#fullscreen) return;
+    const fullscreen = new FullscreenChart({
+      symbol: this.symbol,
+      name: this.#series?.name ?? (this.info.unknown ? this.symbol : this.info.name),
+      timeframe: this.store.get('timeframe'),
+      type: this.store.get('chartType'),
+      options: this.store.get('chartOptions'),
+      formatPrice: (value) => formatPrice(value, this.#series?.currency),
+      onTimeframeChange: (timeframe) => this.store.set({ timeframe }),
+      onTimeframePreview: (timeframe) => this.marketData.warm(this.symbol, timeframe),
+      onTypeChange: (type) => this.controller.setChartType(type),
+      onOptionsChange: (patch) => this.store.set({ chartOptions: { ...this.store.get('chartOptions'), ...patch } }),
+      onRemoveOverlay: (id) => this.controller.removeOverlay(id),
+      onClearOverlays: () => this.controller.clearOverlays(),
+      indicatorsPanel: this.indicatorsPanel,
+      onClose: () => {
+        this.#fullscreen = null;
+        if (!this.#unmounted) this.fullscreenButton.focus({ preventScroll: true });
+      },
+    });
+    this.#fullscreen = fullscreen;
+    fullscreen.open();
+    const chart = fullscreen.chart;
+    chart.setDailyHistory(this.chart.dailyPoints);
+    for (const [source, points] of this.chart.macroSeries) chart.setMacroSeries(source, points);
+    this.#applyChartSettings(); // type, options and (once loaded) the bars
+    this.#applyOverlays();
+    if (this.#series && this.#summary) this.#renderHeader();
   }
 
   /**
@@ -470,52 +541,6 @@ export class StockPage {
           { class: 'stat' },
           h('div', { class: 'stat__label' }, label),
           stats ? h('div', { class: 'stat__value' }, values[i]) : h('div', { class: 'stat__value skeleton-text' }, ' '),
-        ),
-      ),
-    );
-  }
-
-  /** "Your position" cards (market value, returns, average cost); hidden without a position or price. */
-  #renderPosition() {
-    const position = this.portfolio.getPosition(this.symbol);
-    const quote = this.#quote;
-    if (!position || !Number.isFinite(quote?.price)) {
-      this.positionSection.hidden = true;
-      return;
-    }
-    const value = position.shares * quote.price;
-    const cost = position.shares * position.avgCost;
-    const todayReturn = position.shares * (quote.price - quote.previousClose);
-    const previousValue = position.shares * quote.previousClose;
-    const totalReturn = value - cost;
-    const changeEl = (delta, base) => {
-      const el = h('span', {}, formatChange(delta, base ? (delta / base) * 100 : 0));
-      setTrendClass(el, delta);
-      return el;
-    };
-    const detail = (label, content) => h('div', { class: 'position-card__row' }, h('span', {}, label), content);
-
-    this.positionSection.hidden = false;
-    this.positionSection.replaceChildren(
-      h('h2', { class: 'section__title' }, 'Your position'),
-      h(
-        'div',
-        { class: 'position-grid' },
-        h(
-          'div',
-          { class: 'position-card' },
-          h('div', { class: 'position-card__label' }, 'Your market value'),
-          h('div', { class: 'position-card__value' }, formatPrice(value)),
-          detail("Today's return", changeEl(todayReturn, previousValue)),
-          detail('Total return', changeEl(totalReturn, cost)),
-        ),
-        h(
-          'div',
-          { class: 'position-card' },
-          h('div', { class: 'position-card__label' }, 'Your average cost'),
-          h('div', { class: 'position-card__value' }, formatPrice(position.avgCost)),
-          detail('Shares', h('span', {}, formatShares(position.shares))),
-          detail('Cost basis', h('span', {}, formatPrice(cost))),
         ),
       ),
     );

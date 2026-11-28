@@ -1,5 +1,5 @@
 import { h, setTrendClass } from '../dom.js';
-import { HOME_SYMBOL, MOVING_AVERAGE_TIMEFRAME, REFRESH_INTERVAL_MS, getTimeframe } from '../../config.js';
+import { HOME_SYMBOL, HOME_SYMBOLS, MOVING_AVERAGE_TIMEFRAME, REFRESH_INTERVAL_MS, getTimeframe } from '../../config.js';
 import { TICKERS, TICKER_SYMBOLS, getTicker } from '../../data/tickers.js';
 import { StockChart } from '../../chart/StockChart.js';
 import { indicatorOverlaySpecs } from '../../chart/overlays.js';
@@ -19,9 +19,10 @@ import { OverlayLegend } from '../components/OverlayLegend.js';
 const MOVER_COUNT = 6;
 
 /**
- * Home (#/): a market overview chart of {@link HOME_SYMBOL} (with the active indicators), top movers,
- * and the Stocks/Watchlist card. The chart only renders once real bars have loaded, then follows
- * real-time ticks.
+ * Home (#/): a market overview chart (with the active indicators), top movers, and the
+ * Watchlist card. A toggle at the right end of the title row switches the chart between the
+ * {@link HOME_SYMBOLS} (SPY and Bitcoin); the choice is the store's `homeSymbol`. The chart only
+ * renders once real bars have loaded, then follows real-time ticks.
  */
 export class HomePage {
   /** @type {Array<() => void>} Unsubscribe functions. */
@@ -36,20 +37,21 @@ export class HomePage {
   /** @type {SeriesSummary | null} */
   #summary = null;
   #unmounted = false;
+  /** @type {(() => void) | null} Stops the live-tick subscription for the current symbol. */
+  #liveOff = null;
 
   /**
    * @param {object} deps
-   * @param {import('../../core/Store.js').Store} deps.store Timeframe and indicators.
+   * @param {import('../../core/Store.js').Store} deps.store Timeframe, indicators and `homeSymbol`.
    * @param {import('../../services/marketData/MarketDataService.js').MarketDataService} deps.marketData
-   * @param {import('../../services/PortfolioService.js').PortfolioService} deps.portfolio Stocks list.
    * @param {import('../../services/WatchlistService.js').WatchlistService} deps.watchlist
    */
-  constructor({ store, marketData, portfolio, watchlist }) {
+  constructor({ store, marketData, watchlist }) {
     this.store = store;
     this.marketData = marketData;
-    this.portfolio = portfolio;
     this.watchlist = watchlist;
-    this.symbol = HOME_SYMBOL;
+    const saved = store.get('homeSymbol');
+    this.symbol = HOME_SYMBOLS.includes(saved) ? saved : HOME_SYMBOL;
   }
 
   /**
@@ -59,8 +61,21 @@ export class HomePage {
    */
   mount(root) {
     const warm = (symbol) => this.marketData.warm(symbol, this.store.get('timeframe'));
-    const info = getTicker(this.symbol);
-    this.header = new PriceHeader({ title: `${info.unknown ? this.symbol : info.name} (${this.symbol})` });
+    // One switch at the right end of the title row: clicking anywhere on it flips to the other
+    // symbol; the highlighted half shows which one is on the chart.
+    this.symbolLabels = new Map(HOME_SYMBOLS.map((symbol) => [symbol, h('span', { class: 'symbol-toggle__option' }, symbol)]));
+    this.symbolToggle = h(
+      'button',
+      {
+        class: 'symbol-toggle',
+        type: 'button',
+        onclick: () => this.store.set({ homeSymbol: this.#otherSymbol() }),
+        onpointerenter: () => warm(this.#otherSymbol()),
+      },
+      [...this.symbolLabels.values()],
+    );
+    this.header = new PriceHeader({ title: this.#title(), titleAccessory: this.symbolToggle });
+    this.#syncSymbolToggle();
     this.header.setLoading(true);
     this.legend = new OverlayLegend({ formatPrice: (value) => formatPrice(value, this.#series?.currency), onRemove: () => {}, onClear: () => {} });
     this.chartHost = h('div', { class: 'chart-host' });
@@ -72,7 +87,7 @@ export class HomePage {
       onPreview: (timeframe) => this.marketData.warm(this.symbol, timeframe),
     });
     this.moversGrid = h('div', { class: 'movers-grid' }, Array.from({ length: MOVER_COUNT }, () => h('div', { class: 'mover-card mover-card--skeleton' })));
-    this.lists = new ListsPanel({ portfolio: this.portfolio, watchlist: this.watchlist, marketData: this.marketData, onPreview: warm });
+    this.lists = new ListsPanel({ watchlist: this.watchlist, marketData: this.marketData, onPreview: warm });
     this.warm = warm;
 
     this.el = h(
@@ -90,7 +105,7 @@ export class HomePage {
           h('p', { class: 'section__subtitle' }, 'Stocks making the biggest moves today.'),
           this.moversGrid,
         ),
-        h('p', { class: 'page-disclaimer' }, 'Market data from Yahoo Finance; real-time where available. StoinksView is for analysis only, and nothing here is financial advice.'),
+        h('p', { class: 'page-disclaimer' }, 'Market data from Yahoo Finance and TradingView; real-time where available. StoinksView is for analysis only, and nothing here is financial advice.'),
       ),
       h('aside', { class: 'page__side' }, h('div', { class: 'side-stack' }, this.lists.el)),
     );
@@ -106,8 +121,9 @@ export class HomePage {
         this.#loadSeries();
       }),
       this.store.watch('indicators', () => this.#applyIndicators()),
-      this.marketData.watch([this.symbol], (update) => this.#onLiveUpdate(update)),
+      this.store.watch('homeSymbol', (symbol) => this.#setSymbol(symbol)),
     );
+    this.#watchLive();
     this.#loadSeries();
     this.#loadDailyHistory();
     this.#loadMovers();
@@ -126,6 +142,7 @@ export class HomePage {
     this.#unmounted = true;
     window.clearInterval(this.#timer);
     this.#abort?.abort();
+    this.#liveOff?.();
     for (const off of this.#offs) off();
     this.chart.destroy();
     this.lists.destroy();
@@ -159,11 +176,57 @@ export class HomePage {
     }
   }
 
+  /** @returns {string} Header title, e.g. "Bitcoin (BTCUSD)". */
+  #title() {
+    const info = getTicker(this.symbol);
+    return `${info.unknown ? this.symbol : info.name} (${this.symbol})`;
+  }
+
+  /** @returns {string} The home symbol that isn't on the chart (where a click on the switch goes). */
+  #otherSymbol() {
+    const i = HOME_SYMBOLS.indexOf(this.symbol);
+    return HOME_SYMBOLS[(i + 1) % HOME_SYMBOLS.length];
+  }
+
+  /** Highlight the switch's half for the symbol on the chart and describe the click. */
+  #syncSymbolToggle() {
+    for (const [symbol, label] of this.symbolLabels) label.classList.toggle('is-active', symbol === this.symbol);
+    const label = `Showing ${this.symbol}. Switch to ${this.#otherSymbol()}`;
+    this.symbolToggle.title = label;
+    this.symbolToggle.setAttribute('aria-label', label);
+  }
+
+  /** (Re)subscribe to real-time ticks for the symbol on the chart. */
+  #watchLive() {
+    this.#liveOff?.();
+    this.#liveOff = this.marketData.watch([this.symbol], (update) => this.#onLiveUpdate(update));
+  }
+
+  /**
+   * Switch the chart to another of the home symbols: new title, ticks, bars and indicator history.
+   * @param {string} symbol
+   */
+  #setSymbol(symbol) {
+    if (!HOME_SYMBOLS.includes(symbol) || symbol === this.symbol) return;
+    this.symbol = symbol;
+    this.#series = null;
+    this.#summary = null;
+    this.header.setTitle(this.#title());
+    this.header.setExtended(null);
+    this.header.setLoading(true);
+    this.#syncSymbolToggle();
+    this.chart.setDailyHistory([]);
+    this.#watchLive();
+    this.#loadSeries();
+    this.#loadDailyHistory();
+  }
+
   /** Daily history for the moving-average indicators. Failures are quiet. */
   async #loadDailyHistory() {
+    const symbol = this.symbol;
     try {
-      const daily = await this.marketData.getSeries(this.symbol, MOVING_AVERAGE_TIMEFRAME.id, { priority: 'low' });
-      if (this.#unmounted) return;
+      const daily = await this.marketData.getSeries(symbol, MOVING_AVERAGE_TIMEFRAME.id, { priority: 'low' });
+      if (this.#unmounted || symbol !== this.symbol) return;
       this.chart.setDailyHistory(daily.points);
       if (!this.chart.isHovering) this.legend.setValues(this.chart.overlayValuesAt());
     } catch {
@@ -225,6 +288,7 @@ export class HomePage {
    * @param {import('../../services/marketData/MarketDataService.js').LiveUpdate} update
    */
   #onLiveUpdate({ quote, timeframes }) {
+    if (quote.symbol && quote.symbol !== this.symbol) return; // a tick for the symbol we just left
     this.header.setExtended(quote.extended);
     if (!this.#series || !timeframes.includes(this.#series.timeframe)) return;
     this.#series = this.marketData.peekSeries(this.symbol, this.#series.timeframe) ?? this.#series;

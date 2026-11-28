@@ -29,9 +29,12 @@ Prices are real market data from Yahoo Finance's public, keyless endpoints (the 
 | Chart bars | `GET /api/market/chart/:symbol` → Yahoo `v8/finance/chart` | Server shares identical in-flight requests and caches with stale-while-revalidate; the browser caches too, cancels superseded requests, and prefetches 1W/1M/3M/1Y plus whatever range or ticker you hover. |
 | Quotes + sparklines | `GET /api/market/quotes?symbols=…` → Yahoo `v7/finance/spark` (20 symbols per upstream call, in parallel) | `QuoteBatcher` merges every quote request made in the same moment into one HTTP call, so a whole watchlist loads in one round trip. |
 | Treasury yields + US rate | `US02Y`, `US05Y`, `US10Y`, `US30Y`, `USINTR` go through the same chart/quotes routes, but the server loads them from TradingView (`TVC:*`, `ECONOMICS:USINTR`) | Same response shape as Yahoo symbols, cached the same way; values are in percent (shown as `4.936%`). No real-time ticks, so they refresh with the regular polling. |
+| Bitcoin | `BTCUSD` goes through the same chart/quotes routes; the server loads it from TradingView (`COINBASE:BTCUSD`) | Priced in US dollars and trading 24/7, so 1D is the last 24 hours and 1W the last 5 × 24 hours. Polled like the rates. The home page chart has a **SPY / BTCUSD** toggle next to its title. |
 | Global M2 indicator | `GET /api/macro/global-m2` → TradingView `ECONOMICS:*M2` series over its chart WebSocket, converted to USD with Yahoo daily FX (`EURUSD=X`, …) | 18 series load over one socket; the daily total is cached for 1 h on the server and in the browser. Needs Node 22+ (built-in WebSocket). |
 
-The chart only renders once real data has arrived. Until then it shows a skeleton; switching ranges keeps the old chart dimmed under a progress bar; failures show an error with **Retry** (or a "start the server" message). Ticks update the price, the newest bar, stats, positions and the moving averages in place; pre-market and after-hours prices appear on a second line. Yahoo's endpoints are unofficial, so they can be rate-limited or change without notice.
+The chart only renders once real data has arrived. Until then it shows a skeleton; switching ranges keeps the old chart dimmed under a progress bar; failures show an error with **Retry** (or a "start the server" message). Ticks update the price, the newest bar, stats and the moving averages in place; pre-market and after-hours prices appear on a second line. Yahoo's endpoints are unofficial, so they can be rate-limited or change without notice.
+
+The button at the top right of a stock chart opens it full screen with price and time axes. Scroll to zoom, drag to pan, drag the price axis to stretch the price range and drag the time axis to stretch time. Double-click an axis (or **Auto** / reset) to fit again. While **Auto** is on, the price range and rescaled indicators such as Global M2 fit the bars in view. Esc closes it.
 
 ## Connect a local model (e.g. Kimi)
 
@@ -62,7 +65,7 @@ server/                     Node server (no dependencies)
   marketRoutes.js           /api/market/chart/:symbol, /api/market/quotes, /api/macro/global-m2 (validation + errors)
   yahooFinance.js           Yahoo client: request sharing, stale-while-revalidate cache, batching, normalization
   tradingView.js            minimal TradingView chart-WebSocket client
-  tradingViewMarket.js      US02Y/US05Y/US10Y/US30Y/USINTR from TradingView, shaped like Yahoo chart/quote responses
+  tradingViewMarket.js      US02Y/US05Y/US10Y/US30Y/USINTR and BTCUSD from TradingView, shaped like Yahoo chart/quote responses
   globalM2.js               Global M2: 18 countries' money supply in USD (daily FX), summed per day
   llmProxy.js               /api/llm/* → your model server (streaming)
   httpUtils.js              JSON/body helpers, same-origin guard
@@ -79,15 +82,14 @@ public/
       marketData/           MarketDataService (caching, batching, live-tick merging, prefetch),
                             LiveDataSource, LivePriceFeed (WebSocket + polling fallback), yahooStreamDecoder,
                             QuoteBatcher, SimulatedDataSource (offline demo only), seriesUtils
-      PortfolioService.js   paper trading (cash, positions, orders)
       WatchlistService.js
     chart/
-      StockChart.js         canvas chart engine (line/area/candles, hover scrub)
+      StockChart.js         canvas chart engine (line/area/candles, hover scrub, zoom/pan in navigable mode)
       ChartController.js    the API that UI controls and AI tools call
       overlays.js           overlay model: validate specs → drawing primitives
       indicators.js         SMA, EMA, Bollinger, VWAP, regression
       scales.js, colors.js, renderers/
-    ui/                     pages (Home, Stock) and components (navbar, moving averages, lists…)
+    ui/                     pages (Home, Stock) and components (navbar, moving averages, lists, fullscreen chart…)
     ai/
       ChatSession.js        agent loop: stream → tool calls → approvals → results → repeat
       systemPrompt.js, toolCallParser.js, aiSettings.js
@@ -103,6 +105,6 @@ public/
 
 ## Notes
 
-- **Paper trading only.** Orders move simulated cash. Nothing here is financial advice.
+- **Analysis only.** There is no trading or portfolio; nothing here is financial advice.
 - Not affiliated with Robinhood; the look is inspired by its dark mode.
 - `window.stoinks` in the browser console exposes the store, services and chat session for debugging.

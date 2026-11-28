@@ -1,14 +1,11 @@
 import { toRgba } from '../colors.js';
 
 /**
- * Draws the price itself: Robinhood-style line (dimmed to the right of the cursor while
- * scrubbing), area, or candlesticks. `env` = { ctx, points, xScale, yScale, plot, theme, hoverIndex }.
+ * Draws the price itself: Robinhood-style line, area, or candlesticks.
+ * `env` = { ctx, points, xScale, yScale, plot, theme }.
  */
 
 /** @typedef {import('../StockChart.js').RenderEnv} RenderEnv */
-
-/** Opacity of the part of the chart to the right of the cursor while scrubbing. */
-const DIMMED_ALPHA = 0.3;
 
 /**
  * Close-price line. A single bar is drawn as a dot.
@@ -17,7 +14,7 @@ const DIMMED_ALPHA = 0.3;
  * @param {number} [lineWidth=2] In CSS pixels.
  */
 export function drawLineSeries(env, color, lineWidth = 2) {
-  const { ctx, points, xScale, yScale, hoverIndex } = env;
+  const { ctx, points, xScale, yScale } = env;
   if (points.length === 1) {
     ctx.beginPath();
     ctx.arc(xScale.map(0), yScale.map(points[0].c), 3, 0, Math.PI * 2);
@@ -25,10 +22,7 @@ export function drawLineSeries(env, color, lineWidth = 2) {
     ctx.fill();
     return;
   }
-  const lastIndex = points.length - 1;
-  const split = hoverIndex != null && hoverIndex < lastIndex ? hoverIndex : lastIndex;
-  strokeRange(env, 0, split, color, lineWidth, 1);
-  if (split < lastIndex) strokeRange(env, split, lastIndex, color, lineWidth, DIMMED_ALPHA);
+  strokeRange(env, 0, points.length - 1, color, lineWidth);
 }
 
 /**
@@ -38,11 +32,9 @@ export function drawLineSeries(env, color, lineWidth = 2) {
  * @param {number} to
  * @param {string} color
  * @param {number} lineWidth
- * @param {number} alpha Opacity, 0–1.
  */
-function strokeRange({ ctx, points, xScale, yScale }, from, to, color, lineWidth, alpha) {
+function strokeRange({ ctx, points, xScale, yScale }, from, to, color, lineWidth) {
   ctx.save();
-  ctx.globalAlpha = alpha;
   ctx.strokeStyle = color;
   ctx.lineWidth = lineWidth;
   ctx.lineJoin = 'round';
@@ -87,16 +79,15 @@ export function drawAreaSeries(env, color) {
  * @param {RenderEnv} env
  */
 export function drawCandles(env) {
-  const { ctx, points, xScale, yScale, theme, hoverIndex } = env;
+  const { ctx, points, xScale, yScale, theme, maxBarWidth = 14 } = env;
   const step = Math.abs(xScale.map(1) - xScale.map(0));
-  const bodyWidth = Math.max(1, Math.min(14, step * 0.65));
+  const bodyWidth = Math.max(1, Math.min(maxBarWidth, step * 0.65));
   ctx.save();
   for (let i = 0; i < points.length; i++) {
     const p = points[i];
     const color = p.c >= p.o ? theme.up : theme.down;
     const x = xScale.map(i);
     const wickX = Math.round(x) + 0.5;
-    ctx.globalAlpha = hoverIndex != null && i > hoverIndex ? DIMMED_ALPHA : 1;
     ctx.strokeStyle = color;
     ctx.lineWidth = 1;
     ctx.beginPath();

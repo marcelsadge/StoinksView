@@ -395,21 +395,37 @@ function shiftedSeriesAt(points, series, offsetMs) {
  * Linearly map values onto the price range of the visible closes, so a series in other units
  * (e.g. trillions of dollars) can share the price axis: its low lines up with the lowest close and
  * its high with the highest. A series that's flat on screen is drawn through the middle.
- * @param {(number | null)[]} values
+ *
+ * With `from`/`to`, only the bars in that index window decide the fit (every value is still
+ * mapped), so a zoomed-in chart can rescale the series to what's on screen. When the window holds
+ * none of the series' values, the whole series decides.
+ * @param {(number | null)[]} values One per bar.
  * @param {number[]} closes
+ * @param {number} [from=0] First bar index of the window.
+ * @param {number} [to=closes.length - 1] Last bar index of the window.
  * @returns {(number | null)[]}
  */
-function fitToRange(values, closes) {
+export function fitToRange(values, closes, from = 0, to = closes.length - 1) {
+  const i0 = Math.max(0, Math.floor(from));
+  const i1 = Math.min(closes.length - 1, values.length - 1, Math.ceil(to));
   let lo = Infinity;
   let hi = -Infinity;
-  for (const v of values) {
+  for (let i = i0; i <= i1; i++) {
+    const v = values[i];
     if (v == null) continue;
     lo = Math.min(lo, v);
     hi = Math.max(hi, v);
   }
-  const priceLo = Math.min(...closes);
-  const priceHi = Math.max(...closes);
-  if (!Number.isFinite(lo)) return values;
+  if (!Number.isFinite(lo)) {
+    const whole = i0 <= 0 && i1 >= values.length - 1;
+    return whole ? values : fitToRange(values, closes);
+  }
+  let priceLo = Infinity;
+  let priceHi = -Infinity;
+  for (let i = i0; i <= i1; i++) {
+    priceLo = Math.min(priceLo, closes[i]);
+    priceHi = Math.max(priceHi, closes[i]);
+  }
   const flat = hi - lo <= Math.abs(hi) * 1e-6;
   return values.map((v) => {
     if (v == null) return null;
@@ -481,17 +497,27 @@ function resolveOne(spec, points, closes, ti) {
 /**
  * Every price an overlay occupies (used to fit the y axis). Vertical zones yield nothing.
  * @param {ResolvedOverlay[]} resolved
+ * @param {{ from: number, to: number }} [window] Only prices drawn between these (fractional) bar
+ *   indexes; horizontal lines and zones always count. Omit for everything.
  * @returns {Generator<number>}
  */
-export function* overlayPrices(resolved) {
+export function* overlayPrices(resolved, window) {
+  const from = window?.from ?? -Infinity;
+  const to = window?.to ?? Infinity;
+  const inWindow = (i) => i >= from && i <= to;
+  function* perBar(values) {
+    const i0 = Math.max(0, Math.ceil(from));
+    const i1 = Math.min(values.length - 1, Math.floor(to));
+    for (let i = i0; i <= i1; i++) if (values[i] != null) yield values[i];
+  }
   for (const o of resolved) {
     switch (o.kind) {
       case 'line':
-        for (const v of o.values) if (v != null) yield v;
+        yield* perBar(o.values);
         break;
       case 'band':
-        for (const v of o.upper) if (v != null) yield v;
-        for (const v of o.lower) if (v != null) yield v;
+        yield* perBar(o.upper);
+        yield* perBar(o.lower);
         break;
       case 'hline':
         yield o.price;
@@ -501,14 +527,14 @@ export function* overlayPrices(resolved) {
         yield o.high;
         break;
       case 'marker':
-        yield o.price;
+        if (inWindow(o.i)) yield o.price;
         break;
       case 'segment':
-        yield o.p0;
-        yield o.p1;
+        if (inWindow(o.i0)) yield o.p0;
+        if (inWindow(o.i1)) yield o.p1;
         break;
       case 'path':
-        for (const p of o.pts) yield p.v;
+        for (const p of o.pts) if (inWindow(p.i)) yield p.v;
         break;
       default:
         break;

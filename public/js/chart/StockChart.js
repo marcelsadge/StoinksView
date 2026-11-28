@@ -1,16 +1,26 @@
 import { EventEmitter } from '../core/EventEmitter.js';
 import { LinearScale, TimeIndex, niceTicks } from './scales.js';
-import { overlayPrices, resolveOverlays } from './overlays.js';
+import { fitToRange, overlayPrices, resolveOverlays } from './overlays.js';
 import { drawAreaSeries, drawCandles, drawLineSeries } from './renderers/priceRenderer.js';
 import { drawOverlayBackground, drawOverlayForeground } from './renderers/overlayRenderer.js';
 import {
+  drawAxisCrosshair,
   drawCrosshair,
   drawGrid,
   drawMessage,
+  drawPriceTag,
   drawReferenceLine,
   drawTimeAxis,
+  drawTimeGrid,
   drawVolume,
 } from './renderers/guidesRenderer.js';
+
+/** Fewest bars a zoomed-in navigable chart shows. */
+const MIN_VISIBLE_BARS = 8;
+/** Share of the view that must still show data when panning past either end. */
+const PAN_KEEP = 0.15;
+/** A vertical drag on the plot this far (px), and steeper than it is wide, turns off price autoscale. */
+const VERTICAL_PAN_THRESHOLD = 24;
 
 /** @typedef {import('../services/marketData/seriesUtils.js').Bar} Bar */
 /** @typedef {import('./overlays.js').OverlaySpec} OverlaySpec */
@@ -24,6 +34,7 @@ import {
  * @property {string} down Line color when the price is down.
  * @property {string} reference Previous-close line.
  * @property {string} crosshair
+ * @property {string} crosshairFill Background of the crosshair's axis labels.
  * @property {string} grid
  * @property {string} text Axis labels and messages.
  * @property {string} background
@@ -55,6 +66,26 @@ import {
  * @property {number | null} [hoverIndex] Bar under the pointer.
  * @property {(value: number) => string} [formatPrice]
  * @property {(value: number, step: number) => string} [formatAxisPrice]
+ * @property {number} [maxBarWidth] Widest a candle body may get, in CSS pixels.
+ */
+
+/**
+ * Areas and scales of one frame, plus the overlays as drawn (rescaled series refit to the bars in view).
+ * @typedef {object} ChartLayout
+ * @property {Rect} plot
+ * @property {Rect | null} volume
+ * @property {LinearScale} xScale
+ * @property {LinearScale} yScale
+ * @property {[number, number]} defaultX Bar-index window that shows everything.
+ * @property {ResolvedOverlay[]} overlays
+ */
+
+/**
+ * Pan/zoom state of a navigable chart. `x` is the visible bar-index window (null = the default
+ * fit); `y` is a manual price range (null = autoscale to the visible bars).
+ * @typedef {object} ChartView
+ * @property {{ from: number, to: number } | null} x
+ * @property {{ lo: number, hi: number } | null} y
  */
 
 /**
@@ -72,6 +103,7 @@ const FALLBACK_THEME = {
   down: '#FF5000',
   reference: '#5F6368',
   crosshair: '#7E8388',
+  crosshairFill: '#3A3F45',
   grid: '#1A1C1E',
   text: '#8A8F94',
   background: '#000000',
@@ -83,31 +115,50 @@ const FALLBACK_THEME = {
  * hover "scrub" that reports the bar under the cursor. Knows nothing about tickers or the app; feed
  * it bars + overlay specs and it renders.
  *
+ * With `navigable: true` it also behaves like a trading terminal: price and time axes are always
+ * drawn, the mouse wheel zooms, dragging the plot pans (vertically too, which turns off price
+ * autoscale), dragging the price axis stretches the price range and dragging the time axis
+ * stretches time. Double-click the price axis to autoscale again, the time axis to reset time,
+ * or the plot to reset both. While autoscaling, the price range (and rescaled series such as
+ * Global M2) fit only the bars in view.
+ *
  * Events: `hover` `({ index, point } | null)` when the bar under the pointer changes, and null
- * when the pointer leaves or the data is replaced.
+ * when the pointer leaves or the data is replaced; `view` `(ChartView)` when a navigable chart is
+ * panned, zoomed or reset.
  */
 export class StockChart extends EventEmitter {
   #frame = 0;
-  /** @type {{ plot: Rect, volume: Rect | null, xScale: LinearScale, yScale: LinearScale } | null} Cached until data or size changes. */
+  /**
+   * @type {ChartLayout | null}
+   * Cached until data, size or view changes.
+   */
   #layout = null;
   /** @type {ResolvedOverlay[]} */
   #resolved = [];
   /** @type {number | null} */
   #hoverIndex = null;
+  /** @type {ChartView} */
+  #view = { x: null, y: null };
+  /** @type {{ x: number, y: number } | null} Pointer position (navigable charts draw a full crosshair). */
+  #pointer = null;
+  /** @type {null | { zone: 'plot' | 'price' | 'time', id: number, x: number, y: number, from: number, to: number, lo: number, hi: number, panY: boolean }} */
+  #drag = null;
 
   /**
    * Create a chart filling `container` (resizes with it).
    * @param {HTMLElement} container Element the canvas is appended to; also where CSS theme variables are read.
    * @param {object} [options]
    * @param {boolean} [options.interactive=true] Enable the hover scrub.
+   * @param {boolean} [options.navigable=false] Axes always on, plus zoom and pan (see the class docs).
    * @param {(t: number) => string} [options.formatTime] Crosshair time label.
    * @param {(t: number) => string} [options.formatAxisTime] Time-axis tick label.
    * @param {(value: number) => string} [options.formatPrice] Price labels on lines and markers.
    * @param {(value: number, step: number) => string} [options.formatAxisPrice] Price-axis tick label.
    */
-  constructor(container, { interactive = true, formatTime, formatAxisTime, formatPrice, formatAxisPrice } = {}) {
+  constructor(container, { interactive = true, navigable = false, formatTime, formatAxisTime, formatPrice, formatAxisPrice } = {}) {
     super();
     this.container = container;
+    this.navigable = navigable;
     this.formatTime = formatTime ?? ((t) => new Date(t).toLocaleString());
     this.formatAxisTime = formatAxisTime ?? ((t) => new Date(t).toLocaleDateString());
     this.formatPrice = formatPrice ?? ((v) => v.toFixed(2));
@@ -133,7 +184,16 @@ export class StockChart extends EventEmitter {
 
     this.resizeObserver = new ResizeObserver(() => this.#resize());
     this.resizeObserver.observe(container);
-    if (interactive) {
+    if (navigable) {
+      this.canvas.classList.add('is-navigable');
+      this.canvas.addEventListener('pointerdown', this.#onNavPointerDown);
+      this.canvas.addEventListener('pointermove', this.#onNavPointerMove);
+      this.canvas.addEventListener('pointerup', this.#onNavPointerUp);
+      this.canvas.addEventListener('pointercancel', this.#onNavPointerUp);
+      this.canvas.addEventListener('pointerleave', this.#onPointerLeave);
+      this.canvas.addEventListener('wheel', this.#onWheel, { passive: false });
+      this.canvas.addEventListener('dblclick', this.#onDoubleClick);
+    } else if (interactive) {
       this.canvas.addEventListener('pointermove', this.#onPointerMove);
       this.canvas.addEventListener('pointerdown', this.#onPointerMove);
       this.canvas.addEventListener('pointerleave', this.#onPointerLeave);
@@ -142,10 +202,12 @@ export class StockChart extends EventEmitter {
   }
 
   /**
-   * Show new data. Clears any message and the hover position.
+   * Show new data. Clears any message and the hover position. A navigable chart's pan/zoom resets
+   * when the bars are different ones (not when the same bars come back with new settings).
    * @param {Partial<ChartData>} [data]
    */
   setData({ points = [], reference = null, showReference = false, xEnd = null } = {}) {
+    const newBars = points !== this.data.points;
     this.data = { points, reference, showReference, xEnd };
     this.timeIndex = new TimeIndex(points);
     this.message = null;
@@ -153,14 +215,19 @@ export class StockChart extends EventEmitter {
       this.#hoverIndex = null;
       this.emit('hover', null);
     }
+    if (newBars) this.#setView({ x: null, y: null });
     this.#invalidate();
   }
 
   /**
-   * Replace the bars (e.g. after a real-time tick) without resetting the hover position.
+   * Replace the bars (e.g. after a real-time tick) without resetting the hover position. A zoomed
+   * view that shows the newest bar slides along with new bars.
    * @param {Bar[]} points
    */
   updatePoints(points) {
+    const added = points.length - this.data.points.length;
+    const x = this.#view.x;
+    if (x && added > 0 && x.to >= this.data.points.length - 1) this.#view = { ...this.#view, x: { from: x.from + added, to: x.to + added } };
     this.data = { ...this.data, points };
     this.timeIndex = new TimeIndex(points);
     if (this.#hoverIndex != null && this.#hoverIndex >= points.length) this.#hoverIndex = points.length - 1;
@@ -170,6 +237,36 @@ export class StockChart extends EventEmitter {
   /** @returns {boolean} True while the user is scrubbing the chart. */
   get isHovering() {
     return this.#hoverIndex != null;
+  }
+
+  /** @returns {ChartView} Current pan/zoom state (navigable charts). */
+  get view() {
+    return this.#view;
+  }
+
+  /** Back to the default fit: every bar in view, price autoscaled. */
+  resetView() {
+    this.#setView({ x: null, y: null });
+  }
+
+  /**
+   * Turn price autoscale on (fit the bars in view) or off (freeze the current price range).
+   * @param {boolean} on
+   */
+  setAutoScale(on) {
+    if (on) this.#setView({ ...this.#view, y: null });
+    else if (this.#layout) this.#setView({ ...this.#view, y: { lo: this.#layout.yScale.d0, hi: this.#layout.yScale.d1 } });
+  }
+
+  /**
+   * Zoom time in (factor < 1) or out (factor > 1), keeping the newest bars in view anchored.
+   * @param {number} factor Multiplies the number of bars in view.
+   */
+  zoomBy(factor) {
+    const layout = this.#currentLayout();
+    if (!layout) return;
+    const { d0, d1 } = layout.xScale;
+    this.#setXWindow(d1 - (d1 - d0) * factor, d1, 'right');
   }
 
   /**
@@ -286,6 +383,8 @@ export class StockChart extends EventEmitter {
   /** Re-resolve overlays and drop the cached layout after data, type, options or overlays change. */
   #invalidate() {
     this.#resolved = resolveOverlays(this.overlaySpecs, this.data.points, this.timeIndex, this.dailyPoints, this.macroSeries);
+    /** @type {number[]} Closes of the bars, for refitting rescaled series to the bars in view. */
+    this.closes = this.data.points.map((p) => p.c);
     this.#layout = null;
     this.requestRender();
   }
@@ -305,18 +404,31 @@ export class StockChart extends EventEmitter {
     this.#render(); // render synchronously: resizing a canvas clears it
   }
 
+  /** @returns {boolean} Draw the price and time axes. */
+  get #axes() {
+    return this.navigable || this.options.showGrid;
+  }
+
+  /** @returns {ChartLayout | null} The layout, computed if needed (null without bars). */
+  #currentLayout() {
+    if (!this.data.points.length) return null;
+    this.#layout ??= this.#computeLayout();
+    return this.#layout;
+  }
+
   /**
-   * Work out the plot and volume areas and the x/y scales for the current data and overlays.
-   * @returns {{ plot: Rect, volume: Rect | null, xScale: LinearScale, yScale: LinearScale }}
+   * Work out the plot and volume areas and the x/y scales for the current data, overlays and view.
+   * @returns {ChartLayout}
    */
   #computeLayout() {
     const { width, height } = this.size;
-    const { points, reference, showReference, xEnd } = this.data;
-    const { showVolume, showGrid } = this.options;
+    const { points, xEnd } = this.data;
+    const { showVolume } = this.options;
+    const showGrid = this.#axes;
 
-    const padTop = 30;
-    const padBottom = showGrid ? 26 : 10;
-    const gutter = showGrid ? 64 : 0;
+    const padTop = this.navigable ? 12 : 30;
+    const padBottom = showGrid ? (this.navigable ? 28 : 26) : 10;
+    const gutter = showGrid ? (this.navigable ? 76 : 64) : 0;
     const left = 4;
     const right = width - 6 - gutter;
     const volumeHeight = showVolume ? Math.max(28, Math.round((height - padTop - padBottom) * 0.18)) : 0;
@@ -334,15 +446,45 @@ export class StockChart extends EventEmitter {
       if (o.kind === 'segment') maxIndex = Math.max(maxIndex, o.i0, o.i1);
     }
     maxIndex = Math.min(maxIndex, Math.max(n - 1, 1) * 2 + 10);
-    const pad = this.type === 'candlestick' ? 0.6 : 0;
-    const xScale = n <= 1 ? new LinearScale(-1, 1, plot.left, plot.right) : new LinearScale(-pad, maxIndex + pad, plot.left, plot.right);
+    const pad = this.type === 'candlestick' || this.navigable ? 0.6 : 0;
+    /** @type {[number, number]} */
+    const defaultX = n <= 1 ? [-1, 1] : [-pad, maxIndex + pad];
+    const xWindow = this.#view.x ? [this.#view.x.from, this.#view.x.to] : defaultX;
+    const xScale = new LinearScale(xWindow[0], xWindow[1], plot.left, plot.right);
 
-    // Y: fit the bars, then let overlays widen the range by at most one data range in each direction,
+    // Bars in view. A navigable chart fits the price (and rescaled series) to just these.
+    const zoomed = Boolean(this.#view.x);
+    const i0 = zoomed ? Math.max(0, Math.min(n - 1, Math.ceil(xWindow[0] - 0.5))) : 0;
+    const i1 = zoomed ? Math.max(i0, Math.min(n - 1, Math.floor(xWindow[1] + 0.5))) : n - 1;
+    const overlays = zoomed ? this.#resolved.map((o) => (o.rawValues ? { ...o, values: fitToRange(o.rawValues, this.closes, i0, i1) } : o)) : this.#resolved;
+
+    let yScale;
+    if (this.#view.y) {
+      yScale = new LinearScale(this.#view.y.lo, this.#view.y.hi, plot.bottom, plot.top);
+    } else {
+      const [lo, hi] = this.#fitPrices(i0, i1, overlays, zoomed ? { from: xWindow[0], to: xWindow[1] } : undefined);
+      yScale = new LinearScale(lo, hi, plot.bottom, plot.top);
+    }
+    return { plot, volume, xScale, yScale, defaultX, overlays };
+  }
+
+  /**
+   * Price range that fits bars `i0`–`i1` and the overlays near them, padded a little.
+   * @param {number} i0
+   * @param {number} i1
+   * @param {ResolvedOverlay[]} overlays
+   * @param {{ from: number, to: number }} [window] Only count overlay prices drawn in this bar window.
+   * @returns {[number, number]}
+   */
+  #fitPrices(i0, i1, overlays, window) {
+    const { points, reference, showReference } = this.data;
+    // Fit the bars, then let overlays widen the range by at most one data range in each direction,
     // so a far-away line can't squash the price action into a sliver.
     const wicks = this.type === 'candlestick';
     let lo = Infinity;
     let hi = -Infinity;
-    for (const p of points) {
+    for (let i = i0; i <= i1; i++) {
+      const p = points[i];
       lo = Math.min(lo, wicks ? p.l : p.c);
       hi = Math.max(hi, wicks ? p.h : p.c);
     }
@@ -357,16 +499,14 @@ export class StockChart extends EventEmitter {
     const span = Math.max(hi - lo, Math.abs(hi) * 0.002, 1e-6);
     const limitLo = lo - span;
     const limitHi = hi + span;
-    for (const value of overlayPrices(this.#resolved)) {
+    for (const value of overlayPrices(overlays, window)) {
       if (value >= limitLo && value <= limitHi) {
         lo = Math.min(lo, value);
         hi = Math.max(hi, value);
       }
     }
     const padY = Math.max(hi - lo, span) * 0.08;
-    const yScale = new LinearScale(lo - padY, hi + padY, plot.bottom, plot.top);
-
-    return { plot, volume, xScale, yScale };
+    return [lo - padY, hi + padY];
   }
 
   /** Draw one frame: grid, background overlays, reference line, price, foreground overlays, volume, crosshair. */
@@ -384,7 +524,7 @@ export class StockChart extends EventEmitter {
     }
 
     this.#layout ??= this.#computeLayout();
-    const { plot, volume, xScale, yScale } = this.#layout;
+    const { plot, volume, xScale, yScale, overlays } = this.#layout;
     const env = {
       ...baseEnv,
       plot,
@@ -394,27 +534,250 @@ export class StockChart extends EventEmitter {
       hoverIndex: this.#hoverIndex,
       formatPrice: this.formatPrice,
       formatAxisPrice: this.formatAxisPrice,
+      maxBarWidth: this.navigable ? 48 : 14,
     };
     const color = this.trend === 'down' ? this.theme.down : this.theme.up;
 
-    if (this.options.showGrid) {
+    if (this.navigable) {
+      drawGrid(env, niceTicks(yScale.d0, yScale.d1, Math.max(4, Math.round(plot.height / 64))));
+      drawTimeGrid(env, this.formatAxisTime);
+    } else if (this.options.showGrid) {
       drawGrid(env, niceTicks(yScale.d0, yScale.d1, 5));
       drawTimeAxis(env, this.formatAxisTime);
     }
 
-    clipTo(ctx, plot, () => drawOverlayBackground(env, this.#resolved));
+    clipTo(ctx, plot, () => drawOverlayBackground(env, overlays));
     if (this.data.showReference && Number.isFinite(this.data.reference)) drawReferenceLine(env, this.data.reference);
     clipTo(ctx, plot, () => {
       if (this.type === 'candlestick') drawCandles(env);
       else if (this.type === 'area') drawAreaSeries(env, color);
       else drawLineSeries(env, color);
     });
-    drawOverlayForeground(env, this.#resolved);
+    drawOverlayForeground(env, overlays);
     if (volume) drawVolume(env, volume);
+    if (this.navigable) drawPriceTag(env, points[points.length - 1].c, color, this.theme.background);
     if (this.#hoverIndex != null && points[this.#hoverIndex]) {
-      drawCrosshair(env, this.#hoverIndex, color, this.formatTime(points[this.#hoverIndex].t));
+      const label = this.formatTime(points[this.#hoverIndex].t);
+      if (this.navigable) {
+        drawCrosshair(env, this.#hoverIndex, color, '');
+        if (this.#pointer) drawAxisCrosshair(env, this.#pointer.y, this.#hoverIndex, label);
+      } else {
+        drawCrosshair(env, this.#hoverIndex, color, label);
+      }
     }
     if (this.message) drawMessage(env, this.message);
+  }
+
+  // ---- navigation (navigable charts) -------------------------------------------------------
+
+  /**
+   * Replace the view, redraw and emit `view`.
+   * @param {ChartView} view
+   */
+  #setView(view) {
+    const same = sameRange(view.x, this.#view.x, 'from', 'to') && sameRange(view.y, this.#view.y, 'lo', 'hi');
+    this.#view = view;
+    if (same) return;
+    this.#layout = null;
+    this.requestRender();
+    this.emit('view', view);
+  }
+
+  /**
+   * Show bars `from`–`to`, limited to a sensible zoom and to keep some data on screen.
+   * @param {number} from
+   * @param {number} to
+   * @param {'left' | 'right' | number} [anchor='right'] What stays put when the span is clamped:
+   *   an edge or a bar index.
+   */
+  #setXWindow(from, to, anchor = 'right') {
+    const n = this.data.points.length;
+    if (n < 2) return;
+    const maxSpan = Math.max(n * 1.6, MIN_VISIBLE_BARS * 2);
+    const minSpan = Math.min(MIN_VISIBLE_BARS, n);
+    let span = to - from;
+    const clamped = Math.min(maxSpan, Math.max(minSpan, span));
+    if (clamped !== span) {
+      if (anchor === 'right') from = to - clamped;
+      else if (anchor === 'left') to = from + clamped;
+      else {
+        const ratio = (anchor - from) / span;
+        from = anchor - ratio * clamped;
+        to = from + clamped;
+      }
+      span = clamped;
+    }
+    // Keep at least PAN_KEEP of the view on the data.
+    const keep = span * PAN_KEEP;
+    if (to < keep) {
+      to = keep;
+      from = to - span;
+    }
+    if (from > n - 1 - keep) {
+      from = n - 1 - keep;
+      to = from + span;
+    }
+    this.#setView({ ...this.#view, x: { from, to } });
+  }
+
+  /**
+   * Which part of the canvas a point is on.
+   * @param {number} x CSS pixels from the canvas' left edge.
+   * @param {number} y CSS pixels from the top.
+   * @returns {'plot' | 'price' | 'time' | null}
+   */
+  #zoneAt(x, y) {
+    const layout = this.#currentLayout();
+    if (!layout) return null;
+    const bottom = layout.volume?.bottom ?? layout.plot.bottom;
+    if (y > bottom + 4) return 'time';
+    if (x > layout.plot.right) return 'price';
+    return 'plot';
+  }
+
+  /**
+   * Pointer position relative to the canvas.
+   * @param {PointerEvent | WheelEvent | MouseEvent} event
+   * @returns {{ x: number, y: number }}
+   */
+  #local(event) {
+    const rect = this.canvas.getBoundingClientRect();
+    return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+  }
+
+  /** @param {PointerEvent} event Start panning (plot) or stretching (price or time axis). */
+  #onNavPointerDown = (event) => {
+    if (event.button !== 0 || this.#drag) return;
+    const layout = this.#currentLayout();
+    if (!layout) return;
+    const { x, y } = this.#local(event);
+    const zone = this.#zoneAt(x, y);
+    if (!zone) return;
+    event.preventDefault();
+    this.canvas.setPointerCapture(event.pointerId);
+    this.#clearHover();
+    this.#drag = {
+      zone,
+      id: event.pointerId,
+      x,
+      y,
+      from: layout.xScale.d0,
+      to: layout.xScale.d1,
+      lo: layout.yScale.d0,
+      hi: layout.yScale.d1,
+      panY: Boolean(this.#view.y),
+    };
+    this.canvas.dataset.drag = zone;
+  };
+
+  /** @param {PointerEvent} event Drag in progress, or hover. */
+  #onNavPointerMove = (event) => {
+    const { x, y } = this.#local(event);
+    const drag = this.#drag;
+    if (!drag) {
+      this.#updateHover(x, y);
+      return;
+    }
+    if (event.pointerId !== drag.id) return;
+    const layout = this.#currentLayout();
+    if (!layout) return;
+    const { plot } = layout;
+    const dx = x - drag.x;
+    const dy = y - drag.y;
+    const barsPerPx = (drag.to - drag.from) / plot.width;
+    const pricePerPx = (drag.hi - drag.lo) / plot.height;
+
+    if (drag.zone === 'plot') {
+      this.#setXWindow(drag.from - dx * barsPerPx, drag.to - dx * barsPerPx);
+      if (!drag.panY && Math.abs(dy) > VERTICAL_PAN_THRESHOLD && Math.abs(dy) > Math.abs(dx)) drag.panY = true;
+      if (drag.panY) this.#setView({ ...this.#view, y: { lo: drag.lo + dy * pricePerPx, hi: drag.hi + dy * pricePerPx } });
+    } else if (drag.zone === 'price') {
+      // Drag down → more price range (chart squashes); up → less (chart stretches).
+      const mid = (drag.lo + drag.hi) / 2;
+      const half = ((drag.hi - drag.lo) / 2) * Math.exp(dy * 0.006);
+      this.#setView({ ...this.#view, y: { lo: mid - half, hi: mid + half } });
+    } else {
+      // Drag right → fewer bars (zoom in); left → more bars. The newest edge stays put.
+      const span = (drag.to - drag.from) * Math.exp(-dx * 0.005);
+      this.#setXWindow(drag.to - span, drag.to, 'right');
+    }
+  };
+
+  /** @param {PointerEvent} event End a drag. */
+  #onNavPointerUp = (event) => {
+    if (!this.#drag || event.pointerId !== this.#drag.id) return;
+    this.#drag = null;
+    delete this.canvas.dataset.drag;
+    if (this.canvas.hasPointerCapture(event.pointerId)) this.canvas.releasePointerCapture(event.pointerId);
+    const { x, y } = this.#local(event);
+    this.#updateHover(x, y);
+  };
+
+  /** @param {WheelEvent} event Zoom time around the pointer (price, over the price axis); horizontal scroll pans. */
+  #onWheel = (event) => {
+    const layout = this.#currentLayout();
+    if (!layout) return;
+    event.preventDefault();
+    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? layout.plot.height : 1;
+    const deltaX = event.deltaX * unit;
+    const deltaY = event.deltaY * unit;
+    const { x, y } = this.#local(event);
+    const { xScale, yScale, plot } = layout;
+
+    if (this.#zoneAt(x, y) === 'price') {
+      const anchor = yScale.invert(Math.min(Math.max(y, plot.top), plot.bottom));
+      const factor = Math.exp(deltaY * 0.0015);
+      this.#setView({ ...this.#view, y: { lo: anchor - (anchor - yScale.d0) * factor, hi: anchor + (yScale.d1 - anchor) * factor } });
+      return;
+    }
+    const panPx = event.shiftKey ? deltaY : Math.abs(deltaX) > Math.abs(deltaY) ? deltaX : 0;
+    if (panPx) {
+      const bars = panPx * ((xScale.d1 - xScale.d0) / plot.width);
+      this.#setXWindow(xScale.d0 + bars, xScale.d1 + bars);
+    } else {
+      const anchor = xScale.invert(Math.min(Math.max(x, plot.left), plot.right));
+      const factor = Math.exp(deltaY * 0.0015);
+      this.#setXWindow(anchor - (anchor - xScale.d0) * factor, anchor + (xScale.d1 - anchor) * factor, anchor);
+    }
+    this.#updateHover(x, y);
+  };
+
+  /** @param {MouseEvent} event Price axis → autoscale; time axis → default time window; plot → both. */
+  #onDoubleClick = (event) => {
+    const { x, y } = this.#local(event);
+    const zone = this.#zoneAt(x, y);
+    if (zone === 'price') this.#setView({ ...this.#view, y: null });
+    else if (zone === 'time') this.#setView({ ...this.#view, x: null });
+    else if (zone === 'plot') this.resetView();
+  };
+
+  /**
+   * Hover the bar under a point inside the plot (or clear the hover outside it) and set the cursor.
+   * @param {number} x
+   * @param {number} y
+   */
+  #updateHover(x, y) {
+    const zone = this.#zoneAt(x, y);
+    this.canvas.dataset.zone = zone ?? '';
+    const layout = this.#layout;
+    if (zone !== 'plot' || !layout) {
+      this.#clearHover();
+      return;
+    }
+    this.#pointer = { x, y };
+    const n = this.data.points.length;
+    const index = Math.max(0, Math.min(n - 1, Math.round(layout.xScale.invert(x))));
+    this.requestRender();
+    if (index === this.#hoverIndex) return;
+    this.#hoverIndex = index;
+    this.emit('hover', { index, point: this.data.points[index] });
+  }
+
+  /** Drop the pointer and hover (emitting `hover` null if there was one). */
+  #clearHover() {
+    this.#pointer = null;
+    this.#onPointerLeave();
+    this.requestRender();
   }
 
   /**
@@ -434,11 +797,27 @@ export class StockChart extends EventEmitter {
 
   /** Clear the hover position and emit `hover` with null. */
   #onPointerLeave = () => {
+    if (this.#drag) return; // captured: the drag keeps going outside the canvas
+    this.#pointer = null;
     if (this.#hoverIndex == null) return;
     this.#hoverIndex = null;
     this.requestRender();
     this.emit('hover', null);
   };
+}
+
+/**
+ * True if two optional ranges are both null or have the same ends.
+ * @template {object} T
+ * @param {T | null} a
+ * @param {T | null} b
+ * @param {keyof T} lowKey
+ * @param {keyof T} highKey
+ * @returns {boolean}
+ */
+function sameRange(a, b, lowKey, highKey) {
+  if (!a || !b) return a === b;
+  return a[lowKey] === b[lowKey] && a[highKey] === b[highKey];
 }
 
 /**

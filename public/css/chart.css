@@ -21,8 +21,8 @@
 
 .data-badge {
   position: absolute;
-  top: 2px;
-  right: 4px;
+  top: 6px;
+  right: 40px;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -296,4 +296,258 @@
 
 .overlay-legend__clear:hover {
   color: var(--accent);
+}
+
+/* Full screen button (top right of the chart) */
+.chart-expand {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-md);
+  color: var(--text-muted);
+  transition: color 0.12s, background 0.12s;
+}
+
+.chart-expand:hover,
+.chart-expand:focus-visible {
+  background: var(--surface-2);
+  color: var(--accent);
+}
+
+.chart-frame[data-state='loading'] .chart-expand,
+.chart-frame[data-state='error'] .chart-expand {
+  visibility: hidden;
+}
+
+/*
+ * Full screen chart (FullscreenChart.js). Inside the app shell it replaces the main column and the
+ * assistant, so the Indicators panel stays on the left; anywhere else it covers the window.
+ */
+.has-fs-chart,
+.has-fs-chart body {
+  overflow: hidden;
+}
+
+.has-fs-chart .app > .app__main,
+.has-fs-chart .app > .ai-sidebar {
+  display: none;
+}
+
+.app > .fs-chart {
+  position: relative;
+  inset: auto;
+  z-index: auto;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.fs-chart__indicators {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-pill);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: 600;
+}
+
+.fs-chart__indicators span {
+  display: inline-flex;
+}
+
+.fs-chart__indicators:hover {
+  color: var(--text);
+}
+
+.fs-chart__indicators.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.fs-chart {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+  padding: 12px 20px 0;
+  background: var(--bg);
+  color: var(--text);
+  outline: none;
+}
+
+.fs-chart__bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding-bottom: 8px;
+}
+
+.fs-chart__quote {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  min-width: 0;
+}
+
+.fs-chart__symbol {
+  font-size: var(--text-lg);
+  font-weight: 700;
+}
+
+.fs-chart__name {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+
+.fs-chart__price {
+  font-size: var(--text-xl);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+
+.fs-chart__change {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.fs-chart__range {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+
+.fs-chart__ohlc {
+  display: inline-flex;
+  gap: 10px;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.fs-chart__ohlc b {
+  margin-right: 3px;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.fs-chart__actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.fs-chart__close {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: var(--radius-md);
+  color: var(--text-secondary);
+}
+
+.fs-chart__close:hover,
+.fs-chart__close:focus-visible {
+  background: var(--surface-2);
+  color: var(--accent);
+}
+
+.fs-chart .overlay-legend {
+  margin-bottom: 6px;
+}
+
+.fs-chart__body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.fs-chart__host {
+  position: absolute;
+  inset: 0;
+  touch-action: none;
+}
+
+/* Cursor follows what a drag would do: pan the plot, stretch the price or time axis. */
+.stock-chart__canvas.is-navigable[data-zone='price'],
+.stock-chart__canvas.is-navigable[data-drag='price'] {
+  cursor: ns-resize;
+}
+
+.stock-chart__canvas.is-navigable[data-zone='time'],
+.stock-chart__canvas.is-navigable[data-drag='time'] {
+  cursor: ew-resize;
+}
+
+.stock-chart__canvas.is-navigable[data-drag='plot'] {
+  cursor: grabbing;
+}
+
+.fs-chart .timeframe-bar {
+  border-top: 1px solid var(--border);
+  border-bottom: 0;
+  padding-top: 0;
+}
+
+.fs-chart .timeframe-bar__btn.is-active::after {
+  top: -1px;
+  bottom: auto;
+}
+
+.fs-chart .timeframe-bar__trailing {
+  padding: 6px 0;
+}
+
+.fs-chart__tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.fs-chart__tool {
+  display: grid;
+  place-items: center;
+  min-width: 30px;
+  height: 28px;
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: 700;
+}
+
+.fs-chart__tool:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.fs-chart__auto {
+  margin-left: 4px;
+  border: 1px solid var(--border-strong);
+}
+
+.fs-chart__auto.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+@media (max-width: 640px) {
+  .fs-chart {
+    padding: 8px 12px 0;
+  }
 }

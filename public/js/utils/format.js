@@ -127,16 +127,6 @@ export function formatCompact(value) {
 }
 
 /**
- * Share count with up to six decimals (fractional shares), e.g. "1,250.5".
- * @param {number} value
- * @returns {string} The share count, or "—" for a non-finite value.
- */
-export function formatShares(value) {
-  if (!Number.isFinite(value)) return '—';
-  return value.toLocaleString('en-US', { maximumFractionDigits: 6 });
-}
-
-/**
  * Round to a fixed number of decimals.
  * @param {number} value
  * @param {number} [digits=2] Decimal places.

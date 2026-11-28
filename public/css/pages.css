@@ -51,6 +51,57 @@
 }
 
 /* Price header */
+/* Title on the left, an accessory (e.g. the home symbol switch) at the right end of the row. */
+.price-header__title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-bottom: 2px;
+}
+
+.price-header__title-row .price-header__title {
+  min-width: 0;
+  margin-bottom: 0;
+}
+
+/*
+ * Home page SPY / BTCUSD switch. The whole pill is one button that flips to the other symbol;
+ * the filled half is the symbol on the chart.
+ */
+.symbol-toggle {
+  display: inline-flex;
+  flex: none;
+  padding: 2px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-pill);
+  background: var(--bg);
+  transition: border-color 0.12s;
+}
+
+.symbol-toggle:hover,
+.symbol-toggle:focus-visible {
+  border-color: var(--accent);
+}
+
+.symbol-toggle__option {
+  padding: 3px 12px;
+  border-radius: var(--radius-pill);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: 700;
+  transition: color 0.12s, background 0.12s;
+}
+
+.symbol-toggle:hover .symbol-toggle__option:not(.is-active) {
+  color: var(--text);
+}
+
+.symbol-toggle__option.is-active {
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+
 .price-header__title {
   margin-bottom: 2px;
   font-size: var(--text-hero);
@@ -203,56 +254,6 @@
   }
 }
 
-/* Your position */
-.position-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
-}
-
-.position-card {
-  padding: 20px 20px 8px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-}
-
-.position-card__label {
-  color: var(--text-secondary);
-  font-size: var(--text-sm);
-}
-
-.position-card__value {
-  margin: 4px 0 12px;
-  font-size: 28px;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-}
-
-.position-card__row {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 12px 0;
-  border-top: 1px solid var(--border);
-  color: var(--text-secondary);
-  font-size: var(--text-sm);
-}
-
-.position-card__row span:last-child {
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-}
-
-.position-card__row span:last-child:not(.is-up):not(.is-down) {
-  color: var(--text);
-}
-
-@container page (max-width: 560px) {
-  .position-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
 /* Home: top movers */
 .movers-grid {
   display: grid;
@@ -392,10 +393,6 @@
   border-bottom: 1px solid var(--border);
   font-size: var(--text-lg);
   font-weight: 700;
-}
-
-.lists-card__header--sub {
-  border-top: 1px solid var(--border);
 }
 
 .lists-card__empty {
