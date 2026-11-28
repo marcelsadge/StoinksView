@@ -1,4 +1,4 @@
-import { INDICATOR_PRESETS, OVERLAY_PALETTE } from '../config.js';
+import { INDICATOR_PRESETS, OVERLAY_PALETTE, indicatorPeriod } from '../config.js';
 import { formatPrice, roundPrice } from '../utils/format.js';
 import { bollinger, ema, linearRegression, sma, vwap } from './indicators.js';
 import { isValidColor } from './colors.js';
@@ -16,7 +16,7 @@ import { isValidColor } from './colors.js';
 /** @typedef {import('../services/marketData/seriesUtils.js').Bar} Bar */
 /** @typedef {import('./scales.js').TimeIndex} TimeIndex */
 
-/** @typedef {'indicator' | 'price_line' | 'price_zone' | 'time_zone' | 'marker' | 'trendline' | 'series' | 'daily_sma' | 'macro_series'} OverlayType */
+/** @typedef {'indicator' | 'price_line' | 'price_zone' | 'time_zone' | 'marker' | 'trendline' | 'series' | 'daily_sma' | 'macro_series' | 'std_dev_channel'} OverlayType */
 /** @typedef {'sma' | 'ema' | 'bollinger' | 'vwap' | 'linear_regression'} IndicatorKind */
 /** @typedef {'solid' | 'dashed' | 'dotted'} LineStyle */
 
@@ -33,6 +33,8 @@ import { isValidColor } from './colors.js';
  * - `daily_sma`: `period` (trading days); drawn from daily closes, see {@link resolveOverlays}
  * - `macro_series`: `source`, `offsetDays`; an economic series shifted forward in time and scaled
  *   to fit the price range on screen, see {@link resolveOverlays}
+ * - `std_dev_channel`: `days`, `levels`, `halfColor`; a regression trend of the last `days` of daily
+ *   closes with standard deviation lines around it, see {@link resolveOverlays}
  * @typedef {object} OverlaySpec
  * @property {string} id Unique per symbol, e.g. `o3`.
  * @property {OverlayType} type
@@ -60,6 +62,10 @@ import { isValidColor } from './colors.js';
  * @property {string} [source] `macro_series`: key of the series, e.g. `global-m2`.
  * @property {number} [offsetDays] `macro_series`: days the series is shifted later in time.
  * @property {'usd_compact'} [valueFormat] How the legend shows values (default: as a price).
+ * @property {number} [days] `std_dev_channel`: calendar days of daily closes the channel is fitted to.
+ * @property {Array<{ sigma: number, color: string }>} [levels] `std_dev_channel`: the solid lines,
+ *   by distance from the trend in standard deviations (0 = the trend itself); drawn above and below.
+ * @property {string} [halfColor] `std_dev_channel`: color of the dashed lines halfway between levels.
  */
 
 /**
@@ -92,6 +98,8 @@ import { isValidColor } from './colors.js';
  * @property {number} [width] `line`: stroke width in CSS pixels (default 1.6).
  * @property {(number | null)[]} [rawValues] `line`: the series' own values when `values` were
  *   rescaled to fit the price axis (legend and hover show these).
+ * @property {boolean} [endLabels] `line`: print the value at both ends of the line.
+ * @property {boolean} [fit] `line`: false keeps the line out of the y-axis fit (default true).
  */
 
 /** Indicator moving averages are drawn faint and thin so the price line stays the focus. */
@@ -99,6 +107,8 @@ const DAILY_SMA_OPACITY = 0.75;
 const DAILY_SMA_WIDTH = 1.3;
 /** Economic series (e.g. Global M2) are drawn a little bolder than the moving averages. */
 const MACRO_WIDTH = 1.8;
+/** Line width of weekly moving averages (e.g. the Bull Market Support Band). */
+const WEEKLY_MA_WIDTH = 1.6;
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** @type {(t: number) => number} Midnight UTC of the day `t` falls on. */
 const startOfUtcDay = (t) => t - (((t % DAY_MS) + DAY_MS) % DAY_MS);
@@ -336,15 +346,96 @@ export function resolveOverlays(specs, points, timeIndex, daily = [], macro = ne
           rawValues,
           width: MACRO_WIDTH,
         };
+      } else if (spec.type === 'weekly_ma') {
+        const values = sampleDaily(points, daily, weeklyAverageByDay(daily, spec.average, spec.period));
+        primitive = [{ id: spec.id, color: spec.color, label: spec.label, kind: 'line', values, width: WEEKLY_MA_WIDTH }];
+        if (spec.fill) {
+          const other = sampleDaily(points, daily, weeklyAverageByDay(daily, spec.fill.average, spec.fill.period));
+          primitive.push({ id: `${spec.id}:fill`, kind: 'fill', color: spec.fill.color, upper: values, lower: other, opacity: spec.fill.opacity });
+        }
+      } else if (spec.type === 'std_dev_channel') {
+        primitive = stdDevChannel(spec, points, daily);
       } else {
         primitive = resolveOne(spec, points, closes, timeIndex);
       }
-      if (primitive) resolved.push(primitive);
+      if (Array.isArray(primitive)) resolved.push(...primitive);
+      else if (primitive) resolved.push(primitive);
     } catch (error) {
       console.warn('[overlays] Could not resolve overlay', spec, error);
     }
   }
   return resolved;
+}
+
+/**
+ * Standard deviation channel: a least-squares line through the last `spec.days` of daily closes
+ * (against time, so it's straight in time), plus parallel lines every half standard deviation of the
+ * closes around it, out to the widest level. Whole levels are solid with their value printed at each
+ * end; the half steps are dashed. The lines start at the first bar of the period and run to the
+ * newest bar on screen.
+ *
+ * The lines only widen the y axis when the chart shows the whole period (e.g. not a 1Y channel on a
+ * 1D chart), so they don't squash a short chart.
+ * @param {OverlaySpec} spec A `std_dev_channel` spec.
+ * @param {Bar[]} points Visible bars, oldest first.
+ * @param {Bar[]} daily Daily bars, oldest first.
+ * @returns {ResolvedOverlay[]} The trend line first (id `spec.id`, so the legend shows its value),
+ *   then the other lines; empty without at least two daily closes in the period.
+ */
+function stdDevChannel(spec, points, daily) {
+  if (!daily.length) return [];
+  const end = daily[daily.length - 1].t;
+  const start = end - spec.days * DAY_MS;
+  const window = daily.filter((d) => d.t >= start && Number.isFinite(d.c));
+  if (window.length < 2) return [];
+
+  // Fit close = a + b·x with x in days since the period's first close.
+  const t0 = window[0].t;
+  const xs = window.map((d) => (d.t - t0) / DAY_MS);
+  const n = xs.length;
+  const meanX = xs.reduce((s, x) => s + x, 0) / n;
+  const meanY = window.reduce((s, d) => s + d.c, 0) / n;
+  let sxy = 0;
+  let sxx = 0;
+  for (let k = 0; k < n; k++) {
+    sxy += (xs[k] - meanX) * (window[k].c - meanY);
+    sxx += (xs[k] - meanX) ** 2;
+  }
+  const slope = sxx ? sxy / sxx : 0;
+  const intercept = meanY - slope * meanX;
+  let squares = 0;
+  for (let k = 0; k < n; k++) squares += (window[k].c - (intercept + slope * xs[k])) ** 2;
+  const sd = Math.sqrt(squares / n);
+
+  // Weekly and monthly bars are stamped at their start, so let the bar holding t0 count.
+  const barSpan = points.length > 1 ? points[1].t - points[0].t : 0;
+  const trend = points.map((p) => (p.t + barSpan > t0 ? intercept + (slope * (p.t - t0)) / DAY_MS : null));
+  const fit = points[0].t <= t0 + 7 * DAY_MS;
+
+  const levels = [...spec.levels].sort((a, b) => a.sigma - b.sigma);
+  const widest = levels[levels.length - 1]?.sigma ?? 0;
+  const solid = new Map(levels.map((level) => [level.sigma, level.color]));
+  const lines = [];
+  for (let step = -widest * 2; step <= widest * 2; step++) {
+    const sigma = step / 2;
+    const color = solid.get(Math.abs(sigma));
+    const isTrend = sigma === 0;
+    if (!color && Number.isInteger(sigma)) continue; // a whole level that isn't configured
+    lines.push({
+      id: isTrend ? spec.id : `${spec.id}:${sigma}`,
+      kind: 'line',
+      color: color ?? spec.halfColor,
+      label: isTrend ? spec.label : undefined,
+      values: trend.map((v) => (v == null ? null : v + sigma * sd)),
+      dash: color ? [] : DASH_PATTERNS.dashed,
+      opacity: color ? 0.9 : 0.55,
+      width: isTrend ? 1.4 : color ? 1.2 : 1,
+      endLabels: Boolean(color),
+      fit,
+    });
+  }
+  // The trend first so `overlayValuesAt` and the legend find it by the spec's id.
+  return lines.sort((a, b) => (a.id === spec.id ? -1 : b.id === spec.id ? 1 : 0));
 }
 
 /**
@@ -357,16 +448,70 @@ export function resolveOverlays(specs, points, timeIndex, daily = [], macro = ne
  * @returns {(number | null)[]} One value per visible bar; null where there isn't enough history.
  */
 function dailyAverageAt(points, daily, period) {
-  const averages = sma(daily.map((d) => d.c), period);
+  return sampleDaily(points, daily, sma(daily.map((d) => d.c), period));
+}
+
+/**
+ * Sample a per-daily-bar series at each visible bar: every bar gets the value as of the last daily
+ * bar before the next bar starts (see {@link dailyAverageAt}).
+ * @param {Bar[]} points Visible bars, oldest first.
+ * @param {Bar[]} daily Daily bars, oldest first.
+ * @param {(number | null)[]} values One value per daily bar.
+ * @returns {(number | null)[]} One value per visible bar.
+ */
+function sampleDaily(points, daily, values) {
   const out = new Array(points.length).fill(null);
   let j = -1; // last daily bar at or before the current cutoff
   for (let i = 0; i < points.length; i++) {
     const cutoff = i + 1 < points.length ? points[i + 1].t - 1 : Infinity;
     while (j + 1 < daily.length && daily[j + 1].t <= cutoff) j++;
-    if (j >= 0) out[i] = averages[j];
+    if (j >= 0) out[i] = values[j] ?? null;
   }
   return out;
 }
+
+/** Index of the Monday-to-Sunday UTC week a time falls in (1970-01-01 was a Thursday). */
+const weekOf = (t) => Math.floor((Math.floor(t / DAY_MS) + 3) / 7);
+
+/**
+ * A moving average of weekly closes, as of each daily bar, the way TradingView draws a weekly
+ * average on a daily chart: completed weeks count with their last close, and the current week with
+ * the close of that day (so the line moves within the week). The EMA starts from the SMA of its
+ * first `period` weeks.
+ * @param {Bar[]} daily Daily bars, oldest first.
+ * @param {'sma' | 'ema'} average
+ * @param {number} period Length in weeks.
+ * @returns {(number | null)[]} One value per daily bar; null until there are `period` weeks.
+ */
+export function weeklyAverageByDay(daily, average, period) {
+  const out = new Array(daily.length).fill(null);
+  const closed = []; // closes of completed weeks
+  const k = 2 / (period + 1);
+  let emaClosed = null; // EMA through the completed weeks
+  let week = null;
+  let weekClose = null;
+  for (let j = 0; j < daily.length; j++) {
+    const close = daily[j].c;
+    if (!Number.isFinite(close)) continue;
+    const w = weekOf(daily[j].t);
+    if (week !== null && w !== week) {
+      closed.push(weekClose);
+      if (average === 'ema') {
+        if (closed.length === period) emaClosed = mean(closed.slice(-period));
+        else if (closed.length > period) emaClosed = weekClose * k + emaClosed * (1 - k);
+      }
+    }
+    week = w;
+    weekClose = close;
+    if (closed.length + 1 < period) continue;
+    if (average === 'ema' && emaClosed !== null) out[j] = close * k + emaClosed * (1 - k);
+    else out[j] = (closed.slice(-(period - 1)).reduce((s, v) => s + v, 0) + close) / period; // SMA, or the EMA's seed
+  }
+  return out;
+}
+
+/** @param {number[]} values @returns {number} */
+const mean = (values) => values.reduce((s, v) => s + v, 0) / values.length;
 
 /**
  * An economic series shifted `offsetMs` later, sampled at each visible bar like
@@ -511,6 +656,7 @@ export function* overlayPrices(resolved, window) {
     for (let i = i0; i <= i1; i++) if (values[i] != null) yield values[i];
   }
   for (const o of resolved) {
+    if (o.fit === false) continue;
     switch (o.kind) {
       case 'line':
         yield* perBar(o.values);
@@ -596,7 +742,9 @@ export function overlayTitle(spec) {
   switch (spec.type) {
     case 'indicator':
     case 'daily_sma':
+    case 'weekly_ma':
     case 'macro_series':
+    case 'std_dev_channel':
       return spec.label;
     case 'price_line':
       return spec.label ? `${spec.label} (${formatPrice(spec.price)})` : `Line at ${formatPrice(spec.price)}`;
@@ -617,13 +765,44 @@ export function overlayTitle(spec) {
 
 /**
  * Overlays for the indicators switched on in the Indicators panel: one locked `daily_sma` line per
- * moving average, or one `macro_series` line per economic series. Ids start with `ind-`, so they
- * never clash with user or AI overlays (`o1`, `o2`…).
+ * moving average, one `macro_series` line per economic series, or one `std_dev_channel`. Ids start
+ * with `ind-`, so they never clash with user or AI overlays (`o1`, `o2`…).
  * @param {string[]} activeIds Ids of the indicator presets that are on.
+ * @param {Record<string, { period?: string }>} [settings] The store's `indicatorSettings` (chosen periods).
  * @returns {OverlaySpec[]}
  */
-export function indicatorOverlaySpecs(activeIds) {
+export function indicatorOverlaySpecs(activeIds, settings = {}) {
   return INDICATOR_PRESETS.filter((preset) => activeIds.includes(preset.id)).flatMap((preset) => {
+    if (preset.type === 'rsi_pane') return []; // drawn in its own panel, not on the price
+    if (preset.type === 'std_dev_channel') {
+      const period = indicatorPeriod(preset, settings);
+      return [
+        {
+          id: `ind-${preset.id}`,
+          type: 'std_dev_channel',
+          days: period.days,
+          levels: preset.lines.map(({ sigma, color }) => ({ sigma, color })),
+          halfColor: preset.halfColor,
+          color: preset.lines[0].color,
+          label: `Std Dev Channel (${period.label})`,
+          locked: true,
+        },
+      ];
+    }
+    if (preset.type === 'weekly_band') {
+      // One spec per line (so the legend shows both values); the first also shades the band.
+      const [first, second] = preset.lines;
+      return preset.lines.map(({ average, period, label, color }, i) => ({
+        id: `ind-${preset.id}-${average}${period}`,
+        type: 'weekly_ma',
+        average,
+        period,
+        color,
+        label,
+        locked: true,
+        fill: i === 0 && second ? { average: second.average, period: second.period, color: preset.fillColor ?? first.color, opacity: 0.3 } : undefined,
+      }));
+    }
     if (preset.type === 'macro_series') {
       return preset.lines.map(({ label, color }) => ({
         id: `ind-${preset.id}`,

@@ -36,6 +36,8 @@ export function drawOverlayBackground(env, overlays) {
       ctx.fillRect(left, plot.top, Math.max(2, right - left), plot.height);
     } else if (o.kind === 'band') {
       fillBetween(env, o.upper, o.lower, toRgba(o.color, 0.08));
+    } else if (o.kind === 'fill') {
+      fillBetween(env, o.upper, o.lower, toRgba(o.color, o.opacity ?? 0.25));
     }
   }
 }
@@ -86,6 +88,9 @@ export function drawOverlayForeground(env, overlays) {
 
   for (const o of overlays) {
     switch (o.kind) {
+      case 'line':
+        if (o.endLabels) lineEndLabels(env, o);
+        break;
       case 'hline': {
         const text = o.label ? `${o.label} ${env.formatPrice(o.price)}` : env.formatPrice(o.price);
         priceTag(env, yScale.map(o.price), text, o.color);
@@ -115,6 +120,28 @@ export function drawOverlayForeground(env, overlays) {
       default:
         break;
     }
+  }
+}
+
+/**
+ * Print a line's value just above its first and last points (left- and right-aligned), skipping an
+ * end that's scrolled out of the plot or the price range.
+ * @param {RenderEnv} env
+ * @param {ResolvedOverlay} o A `line` overlay.
+ */
+function lineEndLabels(env, o) {
+  const { xScale, yScale, plot } = env;
+  const first = o.values.findIndex((v) => v != null);
+  if (first < 0) return;
+  let last = o.values.length - 1;
+  while (o.values[last] == null) last--;
+  // A line that starts before the bars on screen (fit: false) only gets its right-hand label.
+  const ends = first === last || o.fit === false ? [[last, 'right']] : [[first, 'left'], [last, 'right']];
+  for (const [i, align] of ends) {
+    const x = xScale.map(i);
+    const y = yScale.map(o.values[i]);
+    if (x < plot.left - 1 || x > plot.right + 1 || y < plot.top || y > plot.bottom) continue;
+    textLabel(env, align === 'left' ? x + 2 : x - 2, y - 5, env.formatPrice(o.values[i]), o.color, align);
   }
 }
 

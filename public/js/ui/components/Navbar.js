@@ -24,6 +24,14 @@ export class Navbar {
     this.search = new SearchBox({
       onSelect: (symbol) => router.toStock(symbol),
       onPreview: (symbol) => marketData.warm(symbol, store.get('timeframe')),
+      lookupName: async (symbol) => {
+        try {
+          return (await marketData.getQuote(symbol, { maxAge: Infinity }))?.name ?? '';
+        } catch (error) {
+          if (error.status === 404) return null;
+          throw error;
+        }
+      },
     });
     this.settings = new SettingsMenu({ store, marketData, serverCaps });
   }

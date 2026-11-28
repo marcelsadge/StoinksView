@@ -4,6 +4,7 @@ import { StockChart } from '../../chart/StockChart.js';
 import { formatChange, formatPrice } from '../../utils/format.js';
 import { ChartControls } from './ChartControls.js';
 import { OverlayLegend } from './OverlayLegend.js';
+import { RsiPane } from './RsiPane.js';
 import { TimeframeBar } from './TimeframeBar.js';
 
 /** @typedef {import('../../config.js').ChartType} ChartType */
@@ -68,6 +69,7 @@ export class FullscreenChart {
    * @param {() => void} options.onClearOverlays
    * @param {() => void} options.onClose Called once when the view closes (the owner then destroys it).
    * @param {import('./IndicatorsSidebar.js').IndicatorsSidebar} [options.indicatorsPanel] Toggled by the header's Indicators button.
+   * @param {import('../../core/Store.js').Store} [options.store] Its `indicators` decide whether the RSI panel shows.
    */
   constructor({
     symbol,
@@ -84,9 +86,11 @@ export class FullscreenChart {
     onClearOverlays,
     onClose,
     indicatorsPanel,
+    store,
   }) {
     this.onClose = onClose;
     this.indicatorsPanel = indicatorsPanel;
+    this.store = store;
     this.indicatorsButton = indicatorsPanel
       ? h(
           'button',
@@ -173,6 +177,10 @@ export class FullscreenChart {
     this.chart.setMessage('Loading…');
     this.chart.on('hover', (hover) => this.#onHover(hover));
     this.chart.on('view', (view) => this.#syncTools(view));
+    if (this.store) {
+      this.rsiPane = new RsiPane({ chart: this.chart, store: this.store });
+      this.timeframeBar.el.before(this.rsiPane.el);
+    }
     document.addEventListener('keydown', this.#onKeyDown);
     document.addEventListener('fullscreenchange', this.#onFullscreenChange);
     this.el.focus({ preventScroll: true });
@@ -192,6 +200,9 @@ export class FullscreenChart {
     if (this.#nativeFullscreen && document.fullscreenElement === this.#container) document.exitFullscreen().catch(() => {});
     this.#nativeFullscreen = false;
     for (const off of this.#offs.splice(0)) off();
+    this.rsiPane?.destroy();
+    this.rsiPane?.el.remove();
+    this.rsiPane = null;
     this.chart.destroy();
     this.chart = null;
     this.el.remove();

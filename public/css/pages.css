@@ -135,13 +135,35 @@
   font-weight: 500;
 }
 
+.price-header__value-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 12px;
+}
+
+/* Pre-market / after-hours price, beside the main price in smaller text */
 .price-header__extended {
   display: flex;
   flex-wrap: wrap;
+  align-items: baseline;
   gap: 6px;
-  margin-top: 2px;
   font-size: var(--text-sm);
   font-weight: 600;
+}
+
+/* Thin divider between the after-hours and futures prices */
+.price-header__extended:not([hidden]) + .price-header__futures {
+  padding-left: 12px;
+  border-left: 1px solid var(--border, rgba(255, 255, 255, 0.15));
+}
+
+.price-header__extended[hidden] {
+  display: none;
+}
+
+.price-header.is-loading .price-header__extended {
+  visibility: hidden;
 }
 
 .price-header__extended-price {
@@ -370,6 +392,16 @@
 .ma-card__message {
   color: var(--text-muted);
   font-size: var(--text-sm);
+}
+
+/* In the main column (between the chart and About) the card is wide: lay the rows out in columns. */
+.section--ma .ma-card {
+  box-shadow: none;
+}
+
+.section--ma .ma-card__body {
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  column-gap: 40px;
 }
 
 .ma-card__footer {

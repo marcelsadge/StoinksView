@@ -3,6 +3,7 @@ import { HOME_SYMBOL, HOME_SYMBOLS, MOVING_AVERAGE_TIMEFRAME, REFRESH_INTERVAL_M
 import { TICKERS, TICKER_SYMBOLS, getTicker } from '../../data/tickers.js';
 import { StockChart } from '../../chart/StockChart.js';
 import { indicatorOverlaySpecs } from '../../chart/overlays.js';
+import { RsiPane } from '../components/RsiPane.js';
 import { summarizeSeries } from '../../services/marketData/seriesUtils.js';
 import { loadMacroSeriesFor } from '../../services/macroData.js';
 import { formatAxisPrice, formatAxisTime, formatChartTime, formatPercent, formatPrice } from '../../utils/format.js';
@@ -11,6 +12,8 @@ import { TimeframeBar } from '../components/TimeframeBar.js';
 import { ChartStatus } from '../components/ChartStatus.js';
 import { ListsPanel } from '../components/ListsPanel.js';
 import { OverlayLegend } from '../components/OverlayLegend.js';
+import { FullscreenChart } from '../components/FullscreenChart.js';
+import { icon } from '../icons.js';
 
 /** @typedef {import('../../services/marketData/seriesUtils.js').Series} Series */
 /** @typedef {import('../../services/marketData/seriesUtils.js').SeriesSummary} SeriesSummary */
@@ -39,17 +42,23 @@ export class HomePage {
   #unmounted = false;
   /** @type {(() => void) | null} Stops the live-tick subscription for the current symbol. */
   #liveOff = null;
+  /** @type {FullscreenChart | null} Open fullscreen view, fed the same data as the page chart. */
+  #fullscreen = null;
 
   /**
    * @param {object} deps
    * @param {import('../../core/Store.js').Store} deps.store Timeframe, indicators and `homeSymbol`.
    * @param {import('../../services/marketData/MarketDataService.js').MarketDataService} deps.marketData
    * @param {import('../../services/WatchlistService.js').WatchlistService} deps.watchlist
+   * @param {import('../../chart/ChartController.js').ChartController} [deps.controller] Chart type changes from the fullscreen view.
+   * @param {import('../components/IndicatorsSidebar.js').IndicatorsSidebar} [deps.indicatorsPanel] Stays usable beside the fullscreen chart.
    */
-  constructor({ store, marketData, watchlist }) {
+  constructor({ store, marketData, watchlist, controller, indicatorsPanel }) {
     this.store = store;
     this.marketData = marketData;
     this.watchlist = watchlist;
+    this.controller = controller;
+    this.indicatorsPanel = indicatorsPanel;
     const saved = store.get('homeSymbol');
     this.symbol = HOME_SYMBOLS.includes(saved) ? saved : HOME_SYMBOL;
   }
@@ -79,7 +88,15 @@ export class HomePage {
     this.header.setLoading(true);
     this.legend = new OverlayLegend({ formatPrice: (value) => formatPrice(value, this.#series?.currency), onRemove: () => {}, onClear: () => {} });
     this.chartHost = h('div', { class: 'chart-host' });
-    this.chartFrame = h('div', { class: 'chart-frame' }, this.chartHost);
+    this.fullscreenButton = h('button', {
+      class: 'chart-expand',
+      type: 'button',
+      title: 'Full screen chart',
+      'aria-label': 'Open full screen chart',
+      html: icon('expand', 16),
+      onclick: () => this.#openFullscreen(),
+    });
+    this.chartFrame = h('div', { class: 'chart-frame' }, this.chartHost, this.fullscreenButton);
     this.chartStatus = new ChartStatus(this.chartFrame, { onRetry: () => this.#loadSeries() });
     this.timeframeBar = new TimeframeBar({
       active: this.store.get('timeframe'),
@@ -112,24 +129,32 @@ export class HomePage {
     root.append(this.el);
 
     this.chart = new StockChart(this.chartHost, { formatPrice: (value) => formatPrice(value, this.#series?.currency), formatAxisPrice });
+    this.rsiPane = new RsiPane({ chart: this.chart, store: this.store });
+    this.timeframeBar.el.after(this.rsiPane.el);
     this.chart.on('hover', (hover) => this.#onHover(hover));
     this.#applyIndicators();
 
     this.#offs.push(
       this.store.watch('timeframe', (timeframe) => {
         this.timeframeBar.setActive(timeframe);
+        this.#fullscreen?.setTimeframe(timeframe);
         this.#loadSeries();
       }),
+      this.store.watch('chartType', () => this.#applyFullscreenSettings()),
+      this.store.watch('chartOptions', () => this.#applyFullscreenSettings()),
       this.store.watch('indicators', () => this.#applyIndicators()),
+      this.store.watch('indicatorSettings', () => this.#applyIndicators()),
       this.store.watch('homeSymbol', (symbol) => this.#setSymbol(symbol)),
     );
     this.#watchLive();
     this.#loadSeries();
     this.#loadDailyHistory();
+    this.#loadExtended();
     this.#loadMovers();
     this.#timer = window.setInterval(() => {
       if (document.hidden) return;
       this.#loadSeries({ background: true });
+      this.#loadExtended();
       this.#loadDailyHistory();
       this.#loadMacroSeries();
       this.#loadMovers();
@@ -140,10 +165,12 @@ export class HomePage {
   /** Stop the refresh timer, cancel requests and unsubscribe. */
   unmount() {
     this.#unmounted = true;
+    this.#fullscreen?.close();
     window.clearInterval(this.#timer);
     this.#abort?.abort();
     this.#liveOff?.();
     for (const off of this.#offs) off();
+    this.rsiPane.destroy();
     this.chart.destroy();
     this.lists.destroy();
   }
@@ -208,17 +235,29 @@ export class HomePage {
    */
   #setSymbol(symbol) {
     if (!HOME_SYMBOLS.includes(symbol) || symbol === this.symbol) return;
+    this.#fullscreen?.close(); // it shows the old symbol's name
     this.symbol = symbol;
     this.#series = null;
     this.#summary = null;
     this.header.setTitle(this.#title());
     this.header.setExtended(null);
+    this.header.setFutures(null);
     this.header.setLoading(true);
     this.#syncSymbolToggle();
     this.chart.setDailyHistory([]);
     this.#watchLive();
     this.#loadSeries();
     this.#loadDailyHistory();
+    this.#loadExtended();
+  }
+
+  /** Pre-market / after-hours and 24/7 futures prices next to the header price; nothing when unavailable. */
+  async #loadExtended() {
+    const symbol = this.symbol;
+    const [extended, futures] = await Promise.all([this.marketData.getExtended(symbol), this.marketData.getFutures(symbol)]);
+    if (this.#unmounted || symbol !== this.symbol) return;
+    this.header.setExtended(extended);
+    this.header.setFutures(futures);
   }
 
   /** Daily history for the moving-average indicators. Failures are quiet. */
@@ -227,8 +266,8 @@ export class HomePage {
     try {
       const daily = await this.marketData.getSeries(symbol, MOVING_AVERAGE_TIMEFRAME.id, { priority: 'low' });
       if (this.#unmounted || symbol !== this.symbol) return;
-      this.chart.setDailyHistory(daily.points);
-      if (!this.chart.isHovering) this.legend.setValues(this.chart.overlayValuesAt());
+      for (const chart of this.#charts()) chart.setDailyHistory(daily.points);
+      this.#refreshLegendValues();
     } catch {
       // indicators stay hidden until a later refresh succeeds
     }
@@ -250,37 +289,123 @@ export class HomePage {
       this.chartStatus.set('error', { message: `No ${getTimeframe(series.timeframe).label} prices for ${this.symbol} right now.` });
       return;
     }
-    if (sameView) {
-      this.chart.updatePoints(series.points);
-    } else {
-      const tf = getTimeframe(series.timeframe);
-      this.chart.setFormatters({
+    if (sameView) for (const chart of this.#charts()) chart.updatePoints(series.points);
+    else this.#renderSeries(this.#charts());
+    this.#refreshLegendValues();
+    this.#renderHeader();
+    this.chartStatus.set('ready');
+  }
+
+  /**
+   * Hand the bars, baseline and timeframe formatters to charts.
+   * @param {StockChart[]} charts
+   */
+  #renderSeries(charts) {
+    const series = this.#series;
+    const tf = getTimeframe(series.timeframe);
+    for (const chart of charts) {
+      chart.setFormatters({
         formatTime: (t) => formatChartTime(t, tf.id),
         formatAxisTime: (t) => formatAxisTime(t, tf.id),
         formatAxisPrice: (value, step) => formatAxisPrice(value, step, series.currency),
       });
-      this.chart.setData({
+      chart.setData({
         points: series.points,
         reference: this.#summary.reference,
         showReference: tf.id === '1D',
         xEnd: tf.id === '1D' ? series.session?.end ?? null : null,
       });
     }
-    if (!this.chart.isHovering) this.legend.setValues(this.chart.overlayValuesAt());
-    this.#renderHeader();
-    this.chartStatus.set('ready');
   }
 
   /** Price and change for the range; sets the page's up/down color. */
   #renderHeader() {
+    const label = getTimeframe(this.#series.timeframe).changeLabel;
     this.header.setCurrency(this.#series.currency);
     this.header.setSummary({
       value: this.#summary.last.c,
       change: this.#summary.change,
       changePct: this.#summary.changePct,
-      label: getTimeframe(this.#series.timeframe).changeLabel,
+      label,
     });
     this.el.dataset.trend = this.#summary.trend;
+    this.#fullscreen?.setSummary({
+      value: this.#summary.last.c,
+      change: this.#summary.change,
+      changePct: this.#summary.changePct,
+      label,
+      reference: this.#summary.reference,
+      trend: this.#summary.trend,
+      currency: this.#series.currency,
+    });
+  }
+
+  /** @returns {StockChart[]} The page chart, plus the fullscreen chart while it's open. */
+  #charts() {
+    return this.#fullscreen?.chart ? [this.chart, this.#fullscreen.chart] : [this.chart];
+  }
+
+  /** Update both legends' indicator values to the newest bar (unless that chart is being scrubbed). */
+  #refreshLegendValues() {
+    if (!this.chart.isHovering) this.legend.setValues(this.chart.overlayValuesAt());
+    const full = this.#fullscreen?.chart;
+    if (full && !full.isHovering) this.#fullscreen.legend.setValues(full.overlayValuesAt());
+  }
+
+  /**
+   * Chart type and options from the store, for the fullscreen chart (the home chart keeps its
+   * default look; the fullscreen view has the type and option controls).
+   */
+  #applyFullscreenSettings() {
+    const full = this.#fullscreen;
+    if (!full?.chart) return;
+    const type = this.store.get('chartType');
+    const options = this.store.get('chartOptions');
+    full.setControls({ type, options });
+    full.chart.setType(type);
+    full.chart.setOptions({ showVolume: options.showVolume, showGrid: options.showGrid });
+  }
+
+  /**
+   * Open the zoomable fullscreen chart and give it everything the page chart has: bars, indicators,
+   * daily history and economic series. From then on every update goes to both charts.
+   */
+  #openFullscreen() {
+    if (this.#fullscreen) return;
+    const info = getTicker(this.symbol);
+    const fullscreen = new FullscreenChart({
+      symbol: this.symbol,
+      name: this.#series?.name ?? (info.unknown ? this.symbol : info.name),
+      timeframe: this.store.get('timeframe'),
+      type: this.store.get('chartType'),
+      options: this.store.get('chartOptions'),
+      formatPrice: (value) => formatPrice(value, this.#series?.currency),
+      onTimeframeChange: (timeframe) => this.store.set({ timeframe }),
+      onTimeframePreview: (timeframe) => this.marketData.warm(this.symbol, timeframe),
+      onTypeChange: (type) => (this.controller ? this.controller.setChartType(type) : this.store.set({ chartType: type })),
+      onOptionsChange: (patch) => this.store.set({ chartOptions: { ...this.store.get('chartOptions'), ...patch } }),
+      // The home chart only shows indicators (toggled in the Indicators panel), no drawn overlays.
+      onRemoveOverlay: () => {},
+      onClearOverlays: () => {},
+      indicatorsPanel: this.indicatorsPanel,
+      store: this.store,
+      onClose: () => {
+        this.#fullscreen = null;
+        if (!this.#unmounted) this.fullscreenButton.focus({ preventScroll: true });
+      },
+    });
+    this.#fullscreen = fullscreen;
+    fullscreen.open();
+    const chart = fullscreen.chart;
+    chart.setDailyHistory(this.chart.dailyPoints);
+    for (const [source, points] of this.chart.macroSeries) chart.setMacroSeries(source, points);
+    this.#applyFullscreenSettings();
+    this.#applyIndicators();
+    if (this.#series && this.#summary) {
+      this.#renderSeries([chart]);
+      this.#renderHeader();
+      this.#refreshLegendValues();
+    }
   }
 
   /**
@@ -294,18 +419,19 @@ export class HomePage {
     this.#series = this.marketData.peekSeries(this.symbol, this.#series.timeframe) ?? this.#series;
     const previous = this.#summary?.last.c;
     this.#summary = summarizeSeries(this.#series);
-    this.chart.updatePoints(this.#series.points);
+    for (const chart of this.#charts()) chart.updatePoints(this.#series.points);
     this.#renderHeader();
     this.header.flash(Math.sign(this.#summary.last.c - previous));
-    if (!this.chart.isHovering) this.legend.setValues(this.chart.overlayValuesAt());
+    this.#refreshLegendValues();
   }
 
   /** Draw the indicators switched on in the Indicators panel. */
   #applyIndicators() {
-    const specs = indicatorOverlaySpecs(this.store.get('indicators'));
-    this.chart.setOverlays(specs);
+    const specs = indicatorOverlaySpecs(this.store.get('indicators'), this.store.get('indicatorSettings'));
+    for (const chart of this.#charts()) chart.setOverlays(specs);
     this.legend.setOverlays(specs);
     this.legend.setValues(this.chart.overlayValuesAt());
+    this.#fullscreen?.setOverlays(specs);
     this.#loadMacroSeries(specs);
   }
 
@@ -313,11 +439,11 @@ export class HomePage {
    * Load the economic series (e.g. Global M2) that the active indicators draw. Failures are quiet.
    * @param {import('../../chart/overlays.js').OverlaySpec[]} [specs] Defaults to the active indicators.
    */
-  #loadMacroSeries(specs = indicatorOverlaySpecs(this.store.get('indicators'))) {
+  #loadMacroSeries(specs = indicatorOverlaySpecs(this.store.get('indicators'), this.store.get('indicatorSettings'))) {
     loadMacroSeriesFor(specs, (source, points) => {
       if (this.#unmounted) return;
-      this.chart.setMacroSeries(source, points);
-      if (!this.chart.isHovering) this.legend.setValues(this.chart.overlayValuesAt());
+      for (const chart of this.#charts()) chart.setMacroSeries(source, points);
+      this.#refreshLegendValues();
     });
   }
 

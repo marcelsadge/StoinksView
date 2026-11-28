@@ -108,7 +108,7 @@ function load(key, loader) {
  * @param {() => Promise<T>} loader
  * @returns {Promise<T>}
  */
-function cached(key, { fresh, stale }, loader) {
+export function cached(key, { fresh, stale }, loader) {
   const entry = cache.get(key);
   const age = entry ? Date.now() - entry.fetchedAt : Infinity;
   if (age < fresh) return Promise.resolve(entry.data);
@@ -125,7 +125,7 @@ function cached(key, { fresh, stale }, loader) {
  * @returns {Promise<any>} Parsed JSON.
  * @throws {UpstreamError}
  */
-async function fetchJson(path) {
+export async function fetchJson(path) {
   let lastError = null;
   for (const host of HOSTS) {
     try {

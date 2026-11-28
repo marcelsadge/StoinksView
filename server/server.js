@@ -4,7 +4,9 @@
  *   - GET  /api/health                 → feature detection for the front end
  *   - GET  /api/market/chart/:symbol   → price bars for one symbol (Yahoo Finance)
  *   - GET  /api/market/quotes?symbols= → batch quotes + sparklines (Yahoo Finance)
- *   - GET  /api/macro/global-m2        → monthly Global M2 in USD (TradingView + Yahoo FX)
+ *   - GET  /api/market/extended/:symbol → pre-market / after-hours price (Yahoo Finance)
+ *   - GET  /api/market/futures/:symbol  → 24/7 stock futures price (Hyperliquid)
+ *   - GET  /api/macro/global-m2       → monthly Global M2 in USD (TradingView + Yahoo FX)
  *   - ANY  /api/llm/*                  → proxy to your local model server
  * Real-time ticks don't go through here: the browser connects to Yahoo's streamer directly.
  *
@@ -15,7 +17,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isSameOrigin, sendJson } from './httpUtils.js';
 import { serveStatic } from './staticFiles.js';
-import { handleChart, handleGlobalM2, handleQuotes } from './marketRoutes.js';
+import { handleChart, handleExtended, handleFutures, handleGlobalM2, handleQuotes } from './marketRoutes.js';
 import { handleLlmProxy } from './llmProxy.js';
 
 const PUBLIC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
@@ -35,6 +37,8 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, { ok: true, name: 'stoinksview', features: { market: true, quotes: true, llm: true } });
       }
       if (url.pathname.startsWith('/api/market/chart/')) return await handleChart(req, res, url);
+      if (url.pathname.startsWith('/api/market/extended/')) return await handleExtended(req, res, url);
+      if (url.pathname.startsWith('/api/market/futures/')) return await handleFutures(req, res, url);
       if (url.pathname === '/api/market/quotes') return await handleQuotes(req, res, url);
       if (url.pathname === '/api/macro/global-m2') return await handleGlobalM2(req, res);
       if (url.pathname.startsWith('/api/llm/')) return await handleLlmProxy(req, res, url);
