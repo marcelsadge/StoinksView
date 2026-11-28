@@ -39,6 +39,7 @@ export class Navbar {
   /** Render, and keep the active link and panel buttons in sync with the route and panels. */
   mount() {
     const analyze = h('a', { class: 'navbar__link', href: '#/' }, 'Analyze');
+    const options = h('a', { class: 'navbar__link', href: '#/options' }, 'Options');
     const indicators = h(
       'button',
       { class: 'navbar__ai', type: 'button', title: 'Toggle the indicators panel', onclick: () => this.indicatorsPanel.toggle() },
@@ -60,10 +61,13 @@ export class Navbar {
         h('span', { class: 'navbar__wordmark' }, 'StoinksView'),
       ),
       h('div', { class: 'navbar__search' }, this.search.el),
-      h('nav', { class: 'navbar__links', 'aria-label': 'Main' }, analyze, this.settings.el, indicators, assistant),
+      h('nav', { class: 'navbar__links', 'aria-label': 'Main' }, analyze, options, this.settings.el, indicators, assistant),
     );
 
-    const syncRoute = (route) => analyze.classList.toggle('is-active', route?.name === 'home');
+    const syncRoute = (route) => {
+      analyze.classList.toggle('is-active', route?.name === 'home');
+      options.classList.toggle('is-active', route?.name === 'options');
+    };
     const syncIndicators = (open) => indicators.classList.toggle('is-active', open);
     const syncAssistant = (open) => assistant.classList.toggle('is-active', open);
     this.store.watch('route', syncRoute);

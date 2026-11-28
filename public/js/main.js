@@ -25,6 +25,7 @@ import { IndicatorsSidebar } from './ui/components/IndicatorsSidebar.js';
 import { Navbar } from './ui/components/Navbar.js';
 import { HomePage } from './ui/pages/HomePage.js';
 import { StockPage } from './ui/pages/StockPage.js';
+import { OptionsPage } from './ui/pages/OptionsPage.js';
 import { ToolRegistry } from './ai/tools/ToolRegistry.js';
 import { registerChartTools } from './ai/tools/chartTools.js';
 import { AISettings } from './ai/aiSettings.js';
@@ -109,9 +110,11 @@ async function bootstrap() {
   new Navbar({ root: document.getElementById('navbar'), store, router, marketData, serverCaps, sidebar, indicatorsPanel }).mount();
 
   const deps = { store, router, marketData, watchlist, controller, indicatorsPanel };
-  const pages = new PageHost(document.getElementById('page-root'), (route) =>
-    route.name === 'stock' ? new StockPage({ ...deps, symbol: route.symbol }) : new HomePage(deps),
-  );
+  const pages = new PageHost(document.getElementById('page-root'), (route) => {
+    if (route.name === 'stock') return new StockPage({ ...deps, symbol: route.symbol });
+    if (route.name === 'options') return new OptionsPage({ serverCaps });
+    return new HomePage(deps);
+  });
   store.watch('route', (route) => pages.show(route));
   marketData.on('mode', () => pages.reload());
   router.start();

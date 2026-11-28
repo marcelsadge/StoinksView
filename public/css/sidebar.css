@@ -999,12 +999,6 @@ select.ai-control {
   border-radius: 2px;
 }
 
-.ind-note {
-  margin: 12px 4px 0;
-  color: var(--ai-muted);
-  font-size: 12px;
-}
-
 @media (max-width: 820px) {
   .ind-sidebar {
     position: fixed;

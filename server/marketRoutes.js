@@ -3,6 +3,7 @@ import { getChart, getQuotes } from './yahooFinance.js';
 import { getGlobalM2 } from './globalM2.js';
 import { getExtendedHours } from './afterHours.js';
 import { getStockFutures } from './stockFutures.js';
+import { getOptionChain } from './yahooOptions.js';
 import { getTradingViewChart, getTradingViewQuotes, isTradingViewSymbol } from './tradingViewMarket.js';
 
 /**
@@ -12,6 +13,7 @@ import { getTradingViewChart, getTradingViewQuotes, isTradingViewSymbol } from '
  *   GET /api/market/quotes?symbols=AAPL,MSFT&range=1d     → quotes + sparkline closes for many symbols
  *   GET /api/market/extended/:symbol                    → pre-market / after-hours price, or null
  *   GET /api/market/futures/:symbol                     → 24/7 stock futures price (Hyperliquid), or null
+ *   GET /api/market/options/:symbol?date=SECONDS        → option chain for one expiration (nearest by default)
  *   GET /api/macro/global-m2                             → daily Global M2 in USD (TradingView + Yahoo FX)
  */
 const VALID_RANGES = new Set(['1d', '5d', '1mo', '3mo', '6mo', 'ytd', '1y', '2y', '5y', '10y', 'max']);
@@ -144,6 +146,28 @@ export async function handleFutures(req, res, url) {
   if (isTradingViewSymbol(symbol)) return sendJson(res, 200, { futures: null });
   try {
     sendJson(res, 200, { futures: await getStockFutures(symbol) });
+  } catch (error) {
+    sendUpstreamError(res, error);
+  }
+}
+
+/**
+ * `GET /api/market/options/:symbol?date=<epoch seconds>` → the option chain for one expiration
+ * (the nearest one when `date` is missing), plus the underlying price and every expiration date.
+ * @param {IncomingMessage} req
+ * @param {ServerResponse} res
+ * @param {URL} url Parsed request URL.
+ * @returns {Promise<void>}
+ */
+export async function handleOptions(req, res, url) {
+  const symbol = readSymbol(req, res, url, '/api/market/options/');
+  if (!symbol) return;
+  const rawDate = url.searchParams.get('date');
+  const date = rawDate === null || rawDate === '' ? null : Number(rawDate);
+  if (date !== null && !(Number.isInteger(date) && date > 0)) return sendJson(res, 400, { error: 'Invalid date' });
+  if (isTradingViewSymbol(symbol)) return sendJson(res, 404, { error: `No options found for ${symbol}` });
+  try {
+    sendJson(res, 200, await getOptionChain(symbol, date));
   } catch (error) {
     sendUpstreamError(res, error);
   }
