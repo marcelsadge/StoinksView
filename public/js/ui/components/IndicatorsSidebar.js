@@ -38,7 +38,7 @@ export class IndicatorsSidebar extends EventEmitter {
         h('div', { class: 'ind-header__title' }, h('span', { class: 'ind-header__logo', html: icon('chart', 16) }), h('span', {}, 'Indicators')),
         h('button', { class: 'ai-icon-btn', type: 'button', title: 'Close panel', 'aria-label': 'Close panel', html: icon('close', 16), onclick: () => this.close() }),
       ),
-      h('div', { class: 'ind-body' }, this.list, h('p', { class: 'ind-note' }, 'Indicators are drawn on every chart, including the home page.')),
+      h('div', { class: 'ind-body' }, this.list),
     );
     this.store.watch('indicators', () => this.#renderList());
     this.store.watch('indicatorSettings', () => this.#renderList());

@@ -1,7 +1,7 @@
 import { EventEmitter } from './EventEmitter.js';
 
 /**
- * Hash-based router (#/ and #/stocks/AAPL) so the app works on any static file server.
+ * Hash-based router (#/, #/stocks/AAPL and #/options) so the app works on any static file server.
  * The current route is kept in the store under `route`; navigation updates it synchronously,
  * so code that navigates and then immediately reads the route sees the new value.
  *
@@ -40,6 +40,11 @@ export class Router extends EventEmitter {
     this.navigate('/');
   }
 
+  /** Go to the options calculator. */
+  toOptions() {
+    this.navigate('/options');
+  }
+
   /**
    * Go to a stock's detail page.
    * @param {string} symbol Ticker symbol (any case).
@@ -62,7 +67,7 @@ export class Router extends EventEmitter {
 /**
  * A parsed location.
  * @typedef {object} Route
- * @property {'home' | 'stock'} name Which page to show.
+ * @property {'home' | 'stock' | 'options'} name Which page to show.
  * @property {string} [symbol] Upper-case ticker, present when `name` is `'stock'`.
  */
 
@@ -73,6 +78,7 @@ export class Router extends EventEmitter {
  */
 export function parseHash(hash) {
   const path = String(hash ?? '').replace(/^#/, '') || '/';
+  if (/^\/options\/?$/i.test(path)) return { name: 'options' };
   const match = path.match(/^\/stocks\/([^/?#]+)/i);
   if (match) {
     let symbol = '';
