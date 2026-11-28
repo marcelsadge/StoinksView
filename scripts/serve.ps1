@@ -3,10 +3,11 @@
   Node-free static server for StoinksView (Windows PowerShell 5.1+).
 
 .DESCRIPTION
-  Serves the public/ folder at http://localhost:<Port>/. Static files only: real stock prices need
-  the Node server (npm start), because Yahoo Finance blocks direct browser requests for chart data.
-  Without it the app shows a "start the server" message, unless you pick the offline demo
-  (simulated prices) in the Account menu. Use the Node server for normal use: npm start
+  Serves the built app (the dist/ folder, made by "npm run build") at http://localhost:<Port>/.
+  Static files only: real stock prices need the Node server (npm start), because Yahoo Finance
+  blocks direct browser requests for chart data. Without it the app shows a "start the server"
+  message, unless you pick the offline demo (simulated prices) in the Settings menu. Use the Node
+  server for normal use: npm start
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File scripts\serve.ps1
@@ -15,7 +16,11 @@
 param([int]$Port = 3000)
 
 $ErrorActionPreference = 'Stop'
-$root = (Resolve-Path (Join-Path $PSScriptRoot '..\public')).Path.TrimEnd('\') + '\'
+$dist = Join-Path $PSScriptRoot '..\dist'
+if (-not (Test-Path -LiteralPath (Join-Path $dist 'index.html'))) {
+  throw 'No build found in dist/. Run "npm run build" first.'
+}
+$root = (Resolve-Path $dist).Path.TrimEnd('\') + '\'
 $mime = @{
   '.html' = 'text/html; charset=utf-8'
   '.js'   = 'text/javascript; charset=utf-8'

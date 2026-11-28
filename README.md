@@ -2,22 +2,31 @@
 
 A Robinhood-style stock site (dark mode) with a VS Code / Claude Code-style assistant panel on the right. The assistant drives the chart through tool calls: indicators, support/resistance lines, markers, highlighted ranges, trend lines, projections, timeframe and chart type. It is built for a **local model** (e.g. Kimi) and ships with an offline demo model so it works before a model is connected.
 
-Plain JavaScript (ES modules), no build step, no dependencies.
+React 19 front end built with Vite; the Node server has no dependencies.
 
 ## Run it
 
-Requires **Node 18+** (real stock prices come through the local server).
+Requires **Node 20.19+** (real stock prices come through the local server).
 
 ```powershell
 winget install OpenJS.NodeJS.LTS   # if Node isn't installed yet (open a new terminal afterwards)
-npm start                          # → http://localhost:3000
+npm install                        # once
+npm start                          # build, then serve → http://localhost:3000
+npm run dev                        # development: same server, Vite middleware with hot reload
 ```
+
+| Script | What it does |
+| --- | --- |
+| `npm start` | `vite build` into `dist/`, then serves it with the API |
+| `npm run dev` | Serves `src/` through Vite's dev middleware (hot reload) with the same `/api/*` routes, on one port |
+| `npm run build` | Build only |
+| `npm run serve` | Serve an existing `dist/` build without rebuilding |
 
 Use `$env:PORT=3001; npm start` to change the port.
 
-If PowerShell says `npm.ps1 cannot be loaded because running scripts is disabled`, run `npm.cmd start` (or `node server/server.js`) instead. To make plain `npm` work in PowerShell, allow local scripts once with `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
+If PowerShell says `npm.ps1 cannot be loaded because running scripts is disabled`, run `npm.cmd start` instead. To make plain `npm` work in PowerShell, allow local scripts once with `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
 
-`scripts\serve.ps1` is a Node-free static server for poking at the UI only: without the Node server the app shows a "start the server" message instead of prices (or you can pick the offline demo in the Settings menu).
+`scripts\serve.ps1` is a Node-free static server for the built `dist/` folder, for poking at the UI only: without the Node server the app shows a "start the server" message instead of prices (or you can pick the offline demo in the Settings menu).
 
 ## Real-time prices
 
@@ -59,9 +68,9 @@ Every request also includes the current chart (symbol, timeframe, price summary,
 ## Project layout
 
 ```
-server/                     Node server (no dependencies)
-  server.js                 routes + startup
-  staticFiles.js            serves public/
+server/                     Node server (no runtime dependencies)
+  server.js                 routes + startup; serves dist/, or src/ through Vite middleware with --dev
+  staticFiles.js            serves dist/
   marketRoutes.js           /api/market/chart/:symbol, /api/market/quotes, /api/macro/global-m2 (validation + errors)
   yahooFinance.js           Yahoo client: request sharing, stale-while-revalidate cache, batching, normalization
   tradingView.js            minimal TradingView chart-WebSocket client
@@ -69,34 +78,48 @@ server/                     Node server (no dependencies)
   globalM2.js               Global M2: 18 countries' money supply in USD (daily FX), summed per day
   llmProxy.js               /api/llm/* → your model server (streaming)
   httpUtils.js              JSON/body helpers, same-origin guard
-scripts/serve.ps1           Node-free static server
-public/
-  index.html                app shell
-  css/                      theme.css (Robinhood dark tokens), base, navbar, pages, chart, sidebar
-  js/
-    main.js                 composition root: builds services and mounts the UI
-    config.js               timeframes, defaults, palette
-    core/                   EventEmitter, Store (observable state), Router (hash routes)
-    data/tickers.js         ticker catalog + company profiles
-    services/
-      marketData/           MarketDataService (caching, batching, live-tick merging, prefetch),
+scripts/serve.ps1           Node-free static server for dist/
+index.html                  Vite entry (mounts src/main.jsx into #root)
+vite.config.js              React plugin, builds to dist/
+public/assets/              favicon (copied as-is)
+src/
+  main.jsx                  composition root: builds services and renders <App/>
+  app/
+    App.jsx                 shell: panels, navbar, one page per route
+    context.js              ServicesContext (shared services), LayoutContext (panels, fullscreen host)
+    hooks.js                useStoreValue, useEmitterValue, useFlash, useDismiss, useVisibleInterval…
+  pages/                    HomePage, StockPage, OptionsPage
+  components/
+    chart/                  StockChartView (React host for the canvas engine), useChartData (load + live
+                            ticks into a ChartFeed), FullscreenChart, OverlayLegend, RsiPane, ChartBits
+    assistant/              AISidebar, MessageList, Composer, SettingsPanel
+    Navbar, SearchBox, IndicatorsSidebar, PriceHeader, ListsPanel, MovingAveragesPanel, OptionChainPanel, …
+  styles/                   theme.css (Robinhood dark tokens), base, navbar, pages, chart, sidebar, options
+  config.js                 timeframes, defaults, palette
+  core/                     EventEmitter, Store (observable state), Router (hash routes)
+  data/tickers.js           ticker catalog + company profiles
+  services/
+    marketData/             MarketDataService (caching, batching, live-tick merging, prefetch),
                             LiveDataSource, LivePriceFeed (WebSocket + polling fallback), yahooStreamDecoder,
                             QuoteBatcher, SimulatedDataSource (offline demo only), seriesUtils
-      WatchlistService.js
-    chart/
-      StockChart.js         canvas chart engine (line/area/candles, hover scrub, zoom/pan in navigable mode)
-      ChartController.js    the API that UI controls and AI tools call
-      overlays.js           overlay model: validate specs → drawing primitives
-      indicators.js         SMA, EMA, Bollinger, VWAP, regression
-      scales.js, colors.js, renderers/
-    ui/                     pages (Home, Stock) and components (navbar, moving averages, lists, fullscreen chart…)
-    ai/
-      ChatSession.js        agent loop: stream → tool calls → approvals → results → repeat
-      systemPrompt.js, toolCallParser.js, aiSettings.js
-      tools/                ToolRegistry (schema + argument coercion), chartTools
-      providers/            BaseProvider, OpenAICompatibleProvider, MockProvider, registry
-      sidebar/              AISidebar, MessageList, Composer, SettingsPanel
+    WatchlistService.js
+  chart/
+    StockChart.js           canvas chart engine (line/area/candles, hover scrub, zoom/pan in navigable mode)
+    ChartFeed.js            one page's chart data, fanned out to the page chart and the fullscreen chart
+    ChartController.js      the API that UI controls and AI tools call
+    overlays.js             overlay model: validate specs → drawing primitives
+    indicators.js           SMA, EMA, Bollinger, VWAP, regression
+    scales.js, colors.js, renderers/
+  ai/
+    ChatSession.js          agent loop: stream → tool calls → approvals → results → repeat
+    systemPrompt.js, toolCallParser.js, aiSettings.js
+    tools/                  ToolRegistry (schema + argument coercion), chartTools
+    providers/              BaseProvider, OpenAICompatibleProvider, MockProvider, registry
 ```
+
+The app state lives outside React in the `Store`, so the AI tools (through `ChartController`) and the
+components share it: components subscribe with `useStoreValue(key)`. The canvas chart engine stays
+framework-free; `StockChartView` creates it and attaches it to the page's `ChartFeed`.
 
 ## Extending
 

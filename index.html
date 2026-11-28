@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>StoinksView</title>
+    <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
+    <script>
+      // Surface startup errors (e.g. a module that failed to load) instead of a blank page.
+      window.reportFatalError = function (error) {
+        var box = document.getElementById('fatal-error');
+        if (!box) return;
+        box.hidden = false;
+        box.textContent = 'StoinksView failed to start: ' + (error && error.message ? error.message : String(error));
+      };
+      window.addEventListener('error', function (event) {
+        var root = document.getElementById('root');
+        if (event.target && event.target.tagName === 'SCRIPT') window.reportFatalError(new Error('Could not load ' + event.target.src));
+        else if (event instanceof ErrorEvent && root && !root.childElementCount) window.reportFatalError(event.error || event.message);
+      }, true);
+    </script>
+    <script type="module" src="/src/main.jsx"></script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <div class="fatal-error" id="fatal-error" role="alert" hidden></div>
+    <noscript><div class="fatal-error">StoinksView needs JavaScript to run.</div></noscript>
+  </body>
+</html>
