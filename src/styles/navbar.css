@@ -2,14 +2,21 @@
 .navbar {
   position: relative;
   z-index: 20;
-  display: flex;
   flex: none;
-  align-items: center;
-  gap: 24px;
   height: var(--nav-height);
-  padding: 0 24px;
   border-bottom: 1px solid var(--border);
   background: var(--bg);
+}
+
+/* Same width and side padding as .page / .opt-page, so the ends line up with the page content. */
+.navbar__inner {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  max-width: 1120px;
+  height: 100%;
+  margin: 0 auto;
+  padding: 0 32px;
 }
 
 .navbar__brand {
@@ -202,10 +209,15 @@
   font-size: var(--text-xs);
 }
 
+@container main (max-width: 1040px) {
+  .navbar__inner {
+    padding: 0 24px;
+  }
+}
+
 @container main (max-width: 760px) {
-  .navbar {
+  .navbar__inner {
     gap: 12px;
-    padding: 0 16px;
   }
 
   .navbar__wordmark,
@@ -216,6 +228,12 @@
   .navbar__ai {
     margin-left: 0;
     padding: 0 10px;
+  }
+}
+
+@container main (max-width: 480px) {
+  .navbar__inner {
+    padding: 0 16px;
   }
 }
 

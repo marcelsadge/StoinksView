@@ -65,8 +65,9 @@ export const HOME_SYMBOL = HOME_SYMBOLS[0];
  * A chart indicator the user can switch on from the Indicators panel, drawn on every chart (home
  * and stock pages) while it's on. Two types:
  * - `moving_averages`: each line is a simple moving average of daily closes over `period` trading days.
- * - `macro_series`: one line of an economic series loaded from the server (`source`), shifted
- *   `offsetDays` later in time and scaled to fit the price range on screen (its units aren't prices).
+ * - `macro_series`: one line of an economic series loaded from the server (`source`), shifted later
+ *   in time by the chosen offset (`periods`, where `days` is the shift) and scaled to fit the price
+ *   range on screen (its units aren't prices).
  * - `std_dev_channel`: a least-squares trend line through the daily closes of the chosen period
  *   (`periods`, picked in the panel and saved in `indicatorSettings`), with lines every half standard
  *   deviation of the closes around it out to ±4. Each line's `sigma` is its distance in deviations.
@@ -83,9 +84,12 @@ export const HOME_SYMBOL = HOME_SYMBOLS[0];
  * @property {Array<{ label: string, color: string, period?: number }>} lines Legend label, color, and
  *   for moving averages the length in trading days.
  * @property {'global-m2'} [source] `macro_series`: which series, see {@link MACRO_SERIES}.
- * @property {number} [offsetDays] `macro_series`: how far the series is shifted forward.
- * @property {Array<{ id: string, label: string, days: number }>} [periods] `std_dev_channel`: lookback choices.
- * @property {string} [defaultPeriod] `std_dev_channel`: id of the period used until one is chosen.
+ * @property {Array<{ id: string, label: string, days: number }>} [periods] Choices shown as buttons in the
+ *   panel and saved in `indicatorSettings`: the lookback for `std_dev_channel`, the forward shift
+ *   for `macro_series`.
+ * @property {string} [defaultPeriod] Id of the choice used until one is picked.
+ * @property {string} [periodsLabel] Caption in front of the choice buttons.
+ * @property {(label: string) => string} [periodTitle] Tooltip of a choice button.
  * @property {string} [halfColor] `std_dev_channel`: color of the dashed half-deviation lines.
  * @property {number} [period] `rsi_pane`: RSI length in bars.
  * @property {number} [maPeriod] `rsi_pane`: length of the RSI's moving average in bars.
@@ -107,13 +111,21 @@ export const INDICATOR_PRESETS = [
     ],
   },
   {
-    id: 'global-m2-12w',
+    id: 'global-m2',
     type: 'macro_series',
-    name: 'Global M2 (12 Week Offset)',
-    description: 'M2 money supply of 18 major economies in USD, shifted 12 weeks forward. Scaled to fit the chart.',
+    name: 'Global M2',
+    description: 'M2 money supply of 18 major economies in USD, shifted forward by the chosen offset. Scaled to fit the chart.',
     source: 'global-m2',
-    offsetDays: 12 * 7,
-    lines: [{ label: 'Global M2 (12W)', color: '#2962FF' }],
+    periods: [
+      { id: '0W', label: '0W', days: 0 },
+      { id: '8W', label: '8W', days: 8 * 7 },
+      { id: '12W', label: '12W', days: 12 * 7 },
+      { id: '16W', label: '16W', days: 16 * 7 },
+    ],
+    defaultPeriod: '12W',
+    periodsLabel: 'Offset',
+    periodTitle: (label) => (label === '0W' ? 'No offset' : `Shift the series ${label} forward`),
+    lines: [{ label: 'Global M2', color: '#2962FF' }],
   },
   {
     id: 'std-dev-channel',
@@ -127,6 +139,8 @@ export const INDICATOR_PRESETS = [
       { id: '5Y', label: '5Y', days: 1826 },
     ],
     defaultPeriod: '1Y',
+    periodsLabel: 'Data',
+    periodTitle: (label) => `Fit to the last ${label} of daily closes`,
     halfColor: '#6B7280',
     lines: [
       { sigma: 0, label: 'Trend', color: '#E6E8EA' },
@@ -162,7 +176,8 @@ export const INDICATOR_PRESETS = [
 ];
 
 /**
- * Period the standard deviation channel uses when none (or an unknown one) is saved.
+ * The chosen period of a preset with `periods` (the standard deviation channel's lookback, Global
+ * M2's offset), or its default when none (or an unknown one) is saved.
  * @param {IndicatorPreset} preset
  * @param {Record<string, { period?: string }>} [settings] The store's `indicatorSettings`.
  * @returns {{ id: string, label: string, days: number } | null} Null for presets without periods.

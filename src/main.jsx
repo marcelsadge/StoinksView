@@ -52,6 +52,9 @@ import './styles/options.css';
  * @property {string} homeSymbol Ticker on the home page chart (one of HOME_SYMBOLS).
  */
 
+/** Indicator ids renamed since older versions, old → new. */
+const RENAMED_INDICATORS = { 'global-m2-12w': 'global-m2' };
+
 /** State keys saved to localStorage (`stoinks:app-state`) whenever they change. */
 const PERSISTED_KEYS = ['timeframe', 'chartType', 'chartOptions', 'overlays', 'indicators', 'indicatorSettings', 'marketDataMode', 'homeSymbol'];
 
@@ -68,7 +71,9 @@ function loadInitialState() {
     chartType: CHART_TYPES.includes(saved.chartType) ? saved.chartType : 'line',
     chartOptions: { ...DEFAULT_CHART_OPTIONS, ...(saved.chartOptions ?? {}) },
     overlays: saved.overlays && typeof saved.overlays === 'object' ? saved.overlays : {},
-    indicators: Array.isArray(saved.indicators) ? saved.indicators.filter((id) => INDICATOR_IDS.includes(id)) : [],
+    indicators: Array.isArray(saved.indicators)
+      ? [...new Set(saved.indicators.map((id) => RENAMED_INDICATORS[id] ?? id))].filter((id) => INDICATOR_IDS.includes(id))
+      : [],
     indicatorSettings: saved.indicatorSettings && typeof saved.indicatorSettings === 'object' ? saved.indicatorSettings : {},
     // Older versions had an "auto" mode that silently fell back to simulated prices; it's now "live".
     marketDataMode: MARKET_DATA_MODES.includes(saved.marketDataMode) ? saved.marketDataMode : DEFAULT_MARKET_DATA_MODE,

@@ -109,6 +109,8 @@ option {
   flex: 1 1 auto;
   overflow-x: hidden;
   overflow-y: auto;
+  /* Reserve the scrollbar's width on both sides so the page stays centered under the navbar. */
+  scrollbar-gutter: stable both-edges;
 }
 
 body.is-resizing {

@@ -5,8 +5,8 @@ import { useStoreValue } from '../app/hooks.js';
 
 /**
  * Left-hand panel listing the chart indicators. Clicking a card switches its indicator on or off for
- * every chart (the store's `indicators` list). Indicators with a period (the standard deviation
- * channel) also show period buttons, saved in the store's `indicatorSettings`; picking one switches
+ * every chart (the store's `indicators` list). Indicators with choices (the standard deviation
+ * channel's period, Global M2's offset) also show buttons for them, saved in the store's `indicatorSettings`; picking one switches
  * the indicator on too. Opened and closed from the navbar.
  */
 export function IndicatorsSidebar() {
@@ -66,7 +66,7 @@ export function IndicatorsSidebar() {
                 </button>
                 {current ? (
                   <div className="ind-periods" role="radiogroup" aria-label={`${preset.name} period`}>
-                    <span className="ind-periods__label">Data</span>
+                    <span className="ind-periods__label">{preset.periodsLabel}</span>
                     {preset.periods.map((period) => (
                       <button
                         key={period.id}
@@ -74,7 +74,7 @@ export function IndicatorsSidebar() {
                         type="button"
                         role="radio"
                         aria-checked={period.id === current.id}
-                        title={`Fit to the last ${period.label} of daily closes`}
+                        title={preset.periodTitle?.(period.label)}
                         onClick={() => choosePeriod(preset.id, period.id)}
                       >
                         {period.label}

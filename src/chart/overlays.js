@@ -768,7 +768,7 @@ export function overlayTitle(spec) {
  * moving average, one `macro_series` line per economic series, or one `std_dev_channel`. Ids start
  * with `ind-`, so they never clash with user or AI overlays (`o1`, `o2`…).
  * @param {string[]} activeIds Ids of the indicator presets that are on.
- * @param {Record<string, { period?: string }>} [settings] The store's `indicatorSettings` (chosen periods).
+ * @param {Record<string, { period?: string }>} [settings] The store's `indicatorSettings` (chosen periods and offsets).
  * @returns {OverlaySpec[]}
  */
 export function indicatorOverlaySpecs(activeIds, settings = {}) {
@@ -804,14 +804,15 @@ export function indicatorOverlaySpecs(activeIds, settings = {}) {
       }));
     }
     if (preset.type === 'macro_series') {
+      const offset = indicatorPeriod(preset, settings);
       return preset.lines.map(({ label, color }) => ({
         id: `ind-${preset.id}`,
         type: 'macro_series',
         source: preset.source,
-        offsetDays: preset.offsetDays ?? 0,
+        offsetDays: offset?.days ?? 0,
         valueFormat: 'usd_compact',
         color,
-        label,
+        label: offset && offset.days ? `${label} (${offset.label})` : label,
         locked: true,
       }));
     }
