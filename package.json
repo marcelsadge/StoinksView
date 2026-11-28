@@ -1,0 +1,13 @@
+{
+  "name": "stoinksview",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Robinhood-style stock charts with a local-LLM chart assistant side bar.",
+  "type": "module",
+  "scripts": {
+    "start": "node server/server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

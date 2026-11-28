@@ -1,0 +1,95 @@
+/**
+ * Composition root: creates the services, wires them together and mounts the UI.
+ * Nothing else in the app constructs shared services, so dependencies stay explicit.
+ */
+import {
+  CHART_TYPES,
+  DEFAULT_CHART_OPTIONS,
+  DEFAULT_MARKET_DATA_MODE,
+  DEFAULT_TIMEFRAME,
+  MARKET_DATA_MODES,
+  TIMEFRAME_IDS,
+} from './config.js';
+import { Store } from './core/Store.js';
+import { Router } from './core/Router.js';
+import { loadJSON, saveJSON } from './utils/storage.js';
+import { getServerCapabilities } from './services/serverInfo.js';
+import { MarketDataService } from './services/marketData/MarketDataService.js';
+import { PortfolioService } from './services/PortfolioService.js';
+import { WatchlistService } from './services/WatchlistService.js';
+import { ChartController } from './chart/ChartController.js';
+import { PageHost } from './ui/PageHost.js';
+import { Navbar } from './ui/components/Navbar.js';
+import { HomePage } from './ui/pages/HomePage.js';
+import { StockPage } from './ui/pages/StockPage.js';
+import { ToolRegistry } from './ai/tools/ToolRegistry.js';
+import { registerChartTools } from './ai/tools/chartTools.js';
+import { AISettings } from './ai/aiSettings.js';
+import { ChatSession } from './ai/ChatSession.js';
+import { createProvider } from './ai/providers/providerRegistry.js';
+import { AISidebar } from './ai/sidebar/AISidebar.js';
+
+const PERSISTED_KEYS = ['timeframe', 'chartType', 'chartOptions', 'overlays', 'marketDataMode'];
+
+function loadInitialState() {
+  const saved = loadJSON('app-state', {}) ?? {};
+  return {
+    route: { name: 'home' },
+    timeframe: TIMEFRAME_IDS.includes(saved.timeframe) ? saved.timeframe : DEFAULT_TIMEFRAME,
+    chartType: CHART_TYPES.includes(saved.chartType) ? saved.chartType : 'line',
+    chartOptions: { ...DEFAULT_CHART_OPTIONS, ...(saved.chartOptions ?? {}) },
+    overlays: saved.overlays && typeof saved.overlays === 'object' ? saved.overlays : {},
+    // Older versions had an "auto" mode that silently fell back to simulated prices; it's now "live".
+    marketDataMode: MARKET_DATA_MODES.includes(saved.marketDataMode) ? saved.marketDataMode : DEFAULT_MARKET_DATA_MODE,
+  };
+}
+
+async function bootstrap() {
+  const store = new Store(loadInitialState());
+  store.on('change', (state, changed) => {
+    if (changed.some((key) => PERSISTED_KEYS.includes(key))) {
+      saveJSON('app-state', Object.fromEntries(PERSISTED_KEYS.map((key) => [key, state[key]])));
+    }
+  });
+
+  const serverCaps = await getServerCapabilities();
+  const marketData = new MarketDataService({ mode: store.get('marketDataMode'), serverCaps });
+  store.watch('marketDataMode', (mode) => marketData.setMode(mode));
+  const portfolio = new PortfolioService();
+  portfolio.ensureSeeded(marketData); // first run only; runs in the background
+  const watchlist = new WatchlistService();
+  const router = new Router(store);
+  const controller = new ChartController({ store, marketData, router });
+
+  // AI assistant: tools → session (agent loop) → sidebar (view).
+  const tools = new ToolRegistry();
+  registerChartTools(tools, controller);
+  const aiSettings = new AISettings();
+  const session = new ChatSession({
+    tools,
+    controller,
+    getSettings: () => aiSettings.get(),
+    createProvider: (settings) => createProvider(settings, { serverCaps }),
+  });
+  const sidebar = new AISidebar({ root: document.getElementById('ai-sidebar'), session, settings: aiSettings, store, serverCaps });
+  sidebar.mount();
+
+  new Navbar({ root: document.getElementById('navbar'), store, router, portfolio, marketData, serverCaps, sidebar }).mount();
+
+  const deps = { store, router, marketData, portfolio, watchlist, controller };
+  const pages = new PageHost(document.getElementById('page-root'), (route) =>
+    route.name === 'stock' ? new StockPage({ ...deps, symbol: route.symbol }) : new HomePage(deps),
+  );
+  store.watch('route', (route) => pages.show(route));
+  marketData.on('mode', () => pages.reload());
+  router.start();
+  pages.show(store.get('route'));
+
+  // Handy for debugging from the browser console.
+  window.stoinks = { store, marketData, portfolio, watchlist, controller, tools, session, aiSettings };
+}
+
+bootstrap().catch((error) => {
+  console.error(error);
+  window.reportFatalError?.(error);
+});

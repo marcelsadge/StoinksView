@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>StoinksView</title>
+    <link rel="icon" href="assets/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="css/theme.css" />
+    <link rel="stylesheet" href="css/base.css" />
+    <link rel="stylesheet" href="css/navbar.css" />
+    <link rel="stylesheet" href="css/pages.css" />
+    <link rel="stylesheet" href="css/chart.css" />
+    <link rel="stylesheet" href="css/sidebar.css" />
+    <script>
+      // Surface startup errors (e.g. a module that failed to load) instead of a blank page.
+      window.reportFatalError = function (error) {
+        var box = document.getElementById('fatal-error');
+        if (!box) return;
+        box.hidden = false;
+        box.textContent = 'StoinksView failed to start: ' + (error && error.message ? error.message : String(error));
+      };
+      window.addEventListener('error', function (event) {
+        var nav = document.getElementById('navbar');
+        if (event.target && event.target.tagName === 'SCRIPT') window.reportFatalError(new Error('Could not load ' + event.target.src));
+        else if (event instanceof ErrorEvent && nav && !nav.childElementCount) window.reportFatalError(event.error || event.message);
+      }, true);
+    </script>
+    <script type="module" src="js/main.js"></script>
+  </head>
+  <body>
+    <div class="app">
+      <div class="app__main">
+        <header class="navbar" id="navbar"></header>
+        <main class="page-scroll" id="page-root"></main>
+      </div>
+      <aside class="ai-sidebar" id="ai-sidebar" aria-label="Chart assistant"></aside>
+    </div>
+    <div class="fatal-error" id="fatal-error" role="alert" hidden></div>
+    <noscript><div class="fatal-error">StoinksView needs JavaScript to run.</div></noscript>
+  </body>
+</html>
