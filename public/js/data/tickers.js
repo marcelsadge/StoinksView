@@ -4,6 +4,30 @@ import { hashString } from '../utils/random.js';
  * Static ticker catalog: display names, company profile text and the parameters the price
  * simulator uses (basePrice, dailyVol, avgVolume). Live data, when available, overrides prices.
  */
+
+/**
+ * Catalog entry for one symbol.
+ * @typedef {object} TickerInfo
+ * @property {string} name Short display name, e.g. "Apple".
+ * @property {string} legalName Full company name, e.g. "Apple Inc.".
+ * @property {'stock' | 'etf'} kind Instrument type.
+ * @property {string | null} sector
+ * @property {string | null} headquarters
+ * @property {number | null} founded Year founded.
+ * @property {number} basePrice Simulator: price the previous session closes at.
+ * @property {number} dailyVol Simulator: daily volatility (standard deviation of log returns).
+ * @property {number} [dailyDrift] Simulator: mean daily log return (default 0.0003).
+ * @property {number} avgVolume Simulator: average daily volume in shares.
+ * @property {string | null} description About text for the stock page.
+ */
+
+/**
+ * A catalog entry plus its symbol, as returned by {@link getTicker}. `unknown` is true for symbols
+ * that aren't in the catalog.
+ * @typedef {TickerInfo & { symbol: string, unknown?: boolean }} TickerProfile
+ */
+
+/** @type {Record<string, TickerInfo>} */
 export const TICKERS = {
   AAPL: {
     name: 'Apple',
@@ -174,9 +198,15 @@ export const TICKERS = {
   },
 };
 
+/** Every catalog symbol. */
 export const TICKER_SYMBOLS = Object.keys(TICKERS);
 
-/** Catalog entry for a symbol, or a generic profile for symbols we don't know about. */
+/**
+ * Catalog entry for a symbol, or a generic profile for symbols we don't know about (with
+ * simulator parameters derived from a hash of the symbol, so they're stable).
+ * @param {string} symbol Ticker symbol (any case).
+ * @returns {TickerProfile}
+ */
 export function getTicker(symbol) {
   const key = String(symbol).toUpperCase();
   const known = TICKERS[key];
@@ -198,7 +228,12 @@ export function getTicker(symbol) {
   };
 }
 
-/** Rank catalog entries against a free-text query (symbol prefix first, then name matches). */
+/**
+ * Rank catalog entries against a free-text query (symbol prefix first, then name matches).
+ * @param {string} query Case-insensitive text.
+ * @param {number} [limit=8] Maximum number of results.
+ * @returns {{ symbol: string, name: string }[]} Best matches first; empty for a blank query.
+ */
 export function searchTickers(query, limit = 8) {
   const q = String(query).trim().toLowerCase();
   if (!q) return [];

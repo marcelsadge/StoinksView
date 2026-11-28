@@ -1,6 +1,8 @@
 /**
  * Inline SVG icons (stroke-based, 24×24 grid, currentColor).
  */
+
+/** SVG body of each icon, by name. */
 const PATHS = {
   search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
@@ -23,6 +25,12 @@ const PATHS = {
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 16v-5M12 8h.01"/>',
 };
 
+/**
+ * SVG markup for an icon, for use with the `html` prop of `h()`. Decorative (`aria-hidden`).
+ * @param {string} name A key of {@link PATHS}, e.g. `search`; unknown names give an empty icon.
+ * @param {number} [size=16] Width and height in pixels.
+ * @returns {string}
+ */
 export function icon(name, size = 16) {
   return (
     `<svg class="icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" ` +

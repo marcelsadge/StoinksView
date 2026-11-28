@@ -3,25 +3,65 @@ import { TICKERS } from '../../data/tickers.js';
 import { linearRegression } from '../../chart/indicators.js';
 import { uid } from '../../utils/id.js';
 
+/** @typedef {import('./BaseProvider.js').ChatMessage} ChatMessage */
+/** @typedef {import('./BaseProvider.js').StreamEvent} StreamEvent */
+
+/**
+ * What the conversation says about the current request.
+ * @typedef {object} Turn
+ * @property {string} userText The latest real user message.
+ * @property {number} step How many tool-calling phases have already run for it.
+ * @property {Array<{ name: string, outcome: { ok: boolean, result?: any, error?: string } }>} results Tool results so far.
+ */
+
+/** @typedef {{ name: string, args: Record<string, any> }} PlannedCall A tool call to make. */
+
+/**
+ * One model turn of a plan.
+ * @typedef {object} Phase
+ * @property {(calls: PlannedCall[]) => string} [say] Text streamed before the tool calls.
+ * @property {(turn: Turn) => PlannedCall[]} build Tool calls for this turn (may depend on earlier results).
+ */
+
+/**
+ * How the demo model will handle a request.
+ * @typedef {object} Plan
+ * @property {Phase[]} phases
+ * @property {(turn: Turn) => string} summarize Final reply once all phases have run.
+ */
+
 /**
  * Built-in, offline "demo model": a few regex rules that turn common requests into real tool calls,
  * so the whole pipeline (streaming, tool execution, approvals, chart updates) can be tried before a
  * local LLM is connected. It reads the conversation exactly like a real model would: from the
  * OpenAI-format messages, including tool results.
+ *
+ * Each user request becomes a *plan* of phases. Each model turn runs the next phase's tool calls;
+ * once every phase has run, the turn writes a short summary from the tool results.
  */
 export class MockProvider extends BaseProvider {
+  /** @returns {string} */
   get label() {
     return 'Demo model';
   }
 
+  /** @returns {boolean} */
   get supportsNativeTools() {
     return true;
   }
 
+  /** @returns {Promise<string[]>} The single pseudo-model `demo`. */
   async listModels() {
     return ['demo'];
   }
 
+  /**
+   * Run the next phase of the plan for the latest user request, or write the final reply.
+   * @param {object} request
+   * @param {ChatMessage[]} request.messages
+   * @param {AbortSignal} [request.signal]
+   * @returns {AsyncGenerator<StreamEvent>}
+   */
   async *streamChat({ messages, signal }) {
     const turn = readTurn(messages);
     const plan = buildPlan(turn.userText);
@@ -48,6 +88,12 @@ export class MockProvider extends BaseProvider {
 
 // ---- conversation reading ---------------------------------------------------------------------
 
+/**
+ * Find the latest user request and collect the tool calls and results that followed it.
+ * Prompt-based tool results (user messages starting with `<tool_result`) don't count as requests.
+ * @param {ChatMessage[]} messages
+ * @returns {Turn}
+ */
 function readTurn(messages) {
   let start = -1;
   for (let i = messages.length - 1; i >= 0; i--) {
@@ -79,6 +125,7 @@ function readTurn(messages) {
 
 // ---- intent parsing ---------------------------------------------------------------------------
 
+/** Company names (lower case) the demo recognizes, mapped to their tickers. */
 const NAME_ALIASES = {
   apple: 'AAPL',
   microsoft: 'MSFT',
@@ -95,8 +142,10 @@ const NAME_ALIASES = {
   's&p 500': 'SPY',
   nasdaq: 'QQQ',
 };
+/** Upper-case words that look like tickers but aren't. */
 const NOT_TICKERS = new Set(['SMA', 'EMA', 'VWAP', 'RSI', 'MACD', 'ATR', 'BB', 'MA', 'YTD', 'MAX', 'ETF', 'AI', 'ET', 'UTC', 'OK', 'ME', 'IT', 'A', 'I']);
 
+/** [pattern on lower-case text, timeframe id], checked in order. */
 const TIMEFRAME_RULES = [
   [/\b(ytd|year to date)\b/, 'YTD'],
   [/\b(max|all[- ]time|all history|since ipo)\b/, 'MAX'],
@@ -108,6 +157,11 @@ const TIMEFRAME_RULES = [
   [/\b(1\s?d(ay)?|one day|intraday)\b/, '1D'],
 ];
 
+/**
+ * Ticker mentioned in a request: a `$cashtag`, "open XYZ", a company name, or a catalog ticker in caps.
+ * @param {string} text Original-case request text.
+ * @returns {string | null}
+ */
 function findSymbol(text) {
   const cashtag = text.match(/\$([A-Za-z]{1,5})\b/);
   if (cashtag) return cashtag[1].toUpperCase();
@@ -126,11 +180,20 @@ function findSymbol(text) {
   return null;
 }
 
+/**
+ * @param {string} lower Lower-case request text.
+ * @returns {string | null} Timeframe id mentioned, if any.
+ */
 function findTimeframe(lower) {
   for (const [pattern, id] of TIMEFRAME_RULES) if (pattern.test(lower)) return id;
   return null;
 }
 
+/**
+ * Moving averages asked for, e.g. "20 day SMA", "EMA 50", "50 and 200 day moving averages".
+ * @param {string} lower Lower-case request text.
+ * @returns {Array<{ kind: 'sma' | 'ema', period: number }>} Unique entries; the period defaults to 20.
+ */
 function findMovingAverages(lower) {
   const found = [];
   const seen = new Set();
@@ -153,6 +216,12 @@ function findMovingAverages(lower) {
   return found;
 }
 
+/**
+ * Turn a request into phases: navigation and display changes first, then price data (if levels or
+ * a projection need it), then the overlays, then removal or a chart summary.
+ * @param {string} text The user's request.
+ * @returns {Plan}
+ */
 function buildPlan(text) {
   const lower = text.toLowerCase();
   const nav = [];
@@ -226,6 +295,7 @@ function buildPlan(text) {
   return { phases, summarize: (turn) => summarize(turn, { wantsSummary, removing, understood: phases.length > 0 }) };
 }
 
+/** [words in the request, which described overlays (from get_chart_state) they refer to]. */
 const REMOVAL_MATCHERS = [
   [/\bsmas?\b|simple moving/, (o) => o.kind === 'sma'],
   [/\bemas?\b|exponential/, (o) => o.kind === 'ema'],
@@ -242,6 +312,13 @@ const REMOVAL_MATCHERS = [
   [/zones?|highlights?|shading/, (o) => o.type === 'price_zone' || o.type === 'time_zone'],
 ];
 
+/**
+ * `remove_overlay` calls for the overlays a removal request refers to, by kind, period
+ * ("remove the 50 SMA") or id ("remove o3").
+ * @param {Turn} turn Must include a successful get_chart_state result.
+ * @param {string} lower Lower-case request text.
+ * @returns {PlannedCall[]}
+ */
 function removalCalls(turn, lower) {
   const state = [...turn.results].reverse().find((r) => r.name === 'get_chart_state' && r.outcome?.ok)?.outcome.result;
   const overlays = state?.overlays ?? [];
@@ -258,6 +335,11 @@ function removalCalls(turn, lower) {
   return [...ids].filter((id) => overlays.some((o) => o.id === id)).map((id) => ({ name: 'remove_overlay', args: { id } }));
 }
 
+/**
+ * One sentence announcing the navigation calls, e.g. "Opening **NVDA**, switching to **1Y**."
+ * @param {PlannedCall[]} nav
+ * @returns {string}
+ */
 function navIntro(nav) {
   const parts = [];
   for (const { name, args } of nav) {
@@ -273,6 +355,10 @@ function navIntro(nav) {
 
 // ---- data-driven calls ------------------------------------------------------------------------
 
+/**
+ * @param {Turn} turn
+ * @returns {Record<string, any> | null} The latest successful get_price_data result.
+ */
 function latestPriceData(turn) {
   for (let i = turn.results.length - 1; i >= 0; i--) {
     const r = turn.results[i];
@@ -281,6 +367,12 @@ function latestPriceData(turn) {
   return null;
 }
 
+/**
+ * Support and resistance lines: the average of the three most extreme swing lows and highs
+ * (pivots over a ±3-bar window).
+ * @param {Turn} turn Must include price data.
+ * @returns {PlannedCall[]} Two `add_price_line` calls, or none without data.
+ */
 function levelCalls(turn) {
   const data = latestPriceData(turn);
   if (!data?.rows?.length) return [];
@@ -305,6 +397,11 @@ function levelCalls(turn) {
   ];
 }
 
+/**
+ * A dashed line extending the slope of the last (up to) 40 closes into the future.
+ * @param {Turn} turn Must include price data with at least 5 rows.
+ * @returns {PlannedCall[]} One `plot_series` call, or none.
+ */
 function projectionCalls(turn) {
   const data = latestPriceData(turn);
   if (!data?.rows || data.rows.length < 5) return [];
@@ -329,6 +426,7 @@ function projectionCalls(turn) {
 
 // ---- final answer -----------------------------------------------------------------------------
 
+/** Reply for requests the demo model doesn't understand. */
 const HELP = [
   "I'm the built-in **demo model**, a small rule-based stand-in so you can try this panel before connecting a real LLM. I understand requests like:",
   '',
@@ -341,6 +439,15 @@ const HELP = [
   'Open **Settings** (the sliders icon above) to connect a local model such as Kimi through Ollama, LM Studio, llama.cpp or vLLM.',
 ].join('\n');
 
+/**
+ * Final reply: a price summary, or the gist of what changed plus any warnings and failures.
+ * @param {Turn} turn
+ * @param {object} flags
+ * @param {boolean} flags.wantsSummary The user asked how the stock is doing.
+ * @param {boolean} flags.removing The user asked to remove something.
+ * @param {boolean} flags.understood False shows the help text.
+ * @returns {string} Markdown.
+ */
 function summarize(turn, { wantsSummary, removing, understood }) {
   if (!understood) return HELP;
   const failures = turn.results.filter((r) => !r.outcome?.ok);
@@ -388,6 +495,11 @@ function summarize(turn, { wantsSummary, removing, understood }) {
   return lines.join('\n');
 }
 
+/**
+ * "a, b and c".
+ * @param {string[]} items
+ * @returns {string}
+ */
 function joinList(items) {
   if (items.length <= 1) return items.join('');
   return `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`;
@@ -395,6 +507,12 @@ function joinList(items) {
 
 // ---- streaming helpers ------------------------------------------------------------------------
 
+/**
+ * Stream text a few characters at a time, like a real model.
+ * @param {string} text
+ * @param {AbortSignal} [signal]
+ * @returns {AsyncGenerator<StreamEvent>}
+ */
 async function* typeOut(text, signal) {
   for (let i = 0; i < text.length; i += 4) {
     await sleep(8, signal);
@@ -402,6 +520,12 @@ async function* typeOut(text, signal) {
   }
 }
 
+/**
+ * Wait, rejecting with an AbortError as soon as `signal` aborts.
+ * @param {number} ms
+ * @param {AbortSignal} [signal]
+ * @returns {Promise<void>}
+ */
 function sleep(ms, signal) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(abortError());

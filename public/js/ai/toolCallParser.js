@@ -6,9 +6,17 @@
  */
 import { uid } from '../utils/id.js';
 
+/** @typedef {import('./providers/BaseProvider.js').ToolCall} ToolCall */
+
 const TAGGED_CALL = /<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/g;
 const KIMI_CALL = /<\|tool_call_begin\|>\s*(?:functions\.)?([\w.-]+?)(?::\d+)?\s*<\|tool_call_argument_begin\|>\s*([\s\S]*?)\s*<\|tool_call_end\|>/g;
 
+/**
+ * Find every complete tool call written in a reply, in either supported format. Malformed
+ * `<tool_call>` blocks are skipped.
+ * @param {string} text Full reply text.
+ * @returns {ToolCall[]} Calls with fresh ids; `<tool_call>` blocks come before Kimi-format calls.
+ */
 export function extractToolCalls(text) {
   const calls = [];
   for (const match of String(text).matchAll(TAGGED_CALL)) {
@@ -21,6 +29,12 @@ export function extractToolCalls(text) {
   return calls.map((call) => ({ id: uid('call'), ...call }));
 }
 
+/**
+ * Parse the JSON inside a `<tool_call>` block. Accepts `name`/`tool`/`function` for the name,
+ * `arguments`/`args`/`parameters` for the arguments, and an optional ```json fence.
+ * @param {string} raw
+ * @returns {{ name: string, arguments: string } | null} Null when it isn't a usable call.
+ */
 function parseTaggedCall(raw) {
   const body = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
   try {
@@ -34,7 +48,11 @@ function parseTaggedCall(raw) {
   }
 }
 
-/** Remove tool-call markup (complete or still streaming) from text shown to the user. */
+/**
+ * Remove tool-call markup (complete or still streaming) from text shown to the user.
+ * @param {string} text
+ * @returns {string} Trimmed text without tool calls.
+ */
 export function stripToolMarkup(text) {
   return String(text)
     .replace(TAGGED_CALL, '')
@@ -45,7 +63,11 @@ export function stripToolMarkup(text) {
     .trim();
 }
 
-/** Split inline <think> reasoning from the visible answer. Handles unclosed and opener-less blocks. */
+/**
+ * Split inline <think> reasoning from the visible answer. Handles unclosed and opener-less blocks.
+ * @param {string} text
+ * @returns {{ visible: string, reasoning: string }} `reasoning` is trimmed; `visible` is not.
+ */
 export function splitThinking(text) {
   let source = String(text);
   let reasoning = '';

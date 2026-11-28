@@ -3,6 +3,14 @@
  * the input: values that can't be computed yet (warm-up period) are null.
  */
 
+/** @typedef {import('../services/marketData/seriesUtils.js').Bar} Bar */
+
+/**
+ * Simple moving average.
+ * @param {number[]} values Closes, oldest first.
+ * @param {number} period Window length in bars.
+ * @returns {(number | null)[]} Null for the first `period - 1` bars.
+ */
 export function sma(values, period) {
   const out = new Array(values.length).fill(null);
   let sum = 0;
@@ -14,6 +22,12 @@ export function sma(values, period) {
   return out;
 }
 
+/**
+ * Exponential moving average, seeded with the SMA of the first `period` values.
+ * @param {number[]} values Closes, oldest first.
+ * @param {number} period Smoothing period in bars (α = 2 / (period + 1)).
+ * @returns {(number | null)[]} Null for the first `period - 1` bars (all null if there are fewer values).
+ */
 export function ema(values, period) {
   const out = new Array(values.length).fill(null);
   if (values.length < period) return out;
@@ -27,6 +41,13 @@ export function ema(values, period) {
   return out;
 }
 
+/**
+ * Bollinger Bands: SMA ± `multiplier` population standard deviations.
+ * @param {number[]} values Closes, oldest first.
+ * @param {number} [period=20] Window length in bars.
+ * @param {number} [multiplier=2] Band width in standard deviations.
+ * @returns {{ middle: (number | null)[], upper: (number | null)[], lower: (number | null)[] }}
+ */
 export function bollinger(values, period = 20, multiplier = 2) {
   const middle = sma(values, period);
   const upper = new Array(values.length).fill(null);
@@ -42,7 +63,12 @@ export function bollinger(values, period = 20, multiplier = 2) {
   return { middle, upper, lower };
 }
 
-/** Volume-weighted average price, anchored at the first bar of the visible range. */
+/**
+ * Volume-weighted average price, anchored at the first bar of the visible range.
+ * Uses the typical price (high + low + close) / 3; bars before any volume use their typical price.
+ * @param {Bar[]} points Bars, oldest first.
+ * @returns {number[]}
+ */
 export function vwap(points) {
   let priceVolume = 0;
   let volume = 0;
@@ -55,7 +81,11 @@ export function vwap(points) {
   });
 }
 
-/** Least-squares line through the values (x = bar index). */
+/**
+ * Least-squares line through the values (x = bar index).
+ * @param {number[]} values
+ * @returns {{ slope: number, intercept: number, line: number[] }} `line` holds the fitted value at each index.
+ */
 export function linearRegression(values) {
   const n = values.length;
   if (n < 2) return { slope: 0, intercept: values[0] ?? 0, line: values.slice() };

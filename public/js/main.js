@@ -29,8 +29,25 @@ import { ChatSession } from './ai/ChatSession.js';
 import { createProvider } from './ai/providers/providerRegistry.js';
 import { AISidebar } from './ai/sidebar/AISidebar.js';
 
+/**
+ * Shape of the app store's state.
+ * @typedef {object} AppState
+ * @property {import('./core/Router.js').Route} route Current page.
+ * @property {string} timeframe Selected timeframe id.
+ * @property {import('./config.js').ChartType} chartType
+ * @property {import('./config.js').ChartOptions} chartOptions
+ * @property {Record<string, import('./chart/overlays.js').OverlaySpec[]>} overlays Overlays per symbol.
+ * @property {import('./config.js').MarketDataMode} marketDataMode Real or simulated prices.
+ */
+
+/** State keys saved to localStorage (`stoinks:app-state`) whenever they change. */
 const PERSISTED_KEYS = ['timeframe', 'chartType', 'chartOptions', 'overlays', 'marketDataMode'];
 
+/**
+ * Saved state, validated, with defaults for anything missing or unknown. The route always starts
+ * at home; the router then applies the URL.
+ * @returns {AppState}
+ */
 function loadInitialState() {
   const saved = loadJSON('app-state', {}) ?? {};
   return {
@@ -44,6 +61,10 @@ function loadInitialState() {
   };
 }
 
+/**
+ * Probe the server, build every service, mount the sidebar, navbar and pages, and start routing.
+ * @returns {Promise<void>}
+ */
 async function bootstrap() {
   const store = new Store(loadInitialState());
   store.on('change', (state, changed) => {

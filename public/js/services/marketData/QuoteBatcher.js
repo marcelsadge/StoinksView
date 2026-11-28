@@ -1,18 +1,33 @@
+/** @typedef {import('./seriesUtils.js').Quote} Quote */
+/** @typedef {import('./LiveDataSource.js').QuoteBatchResult} QuoteBatchResult */
+
 /**
  * Collects quote requests made in the same task and sends them as one batched request (the
  * DataLoader pattern). A page that asks for 15 quotes from 15 components makes a single HTTP call;
  * duplicate symbols share one promise.
  */
 export class QuoteBatcher {
-  #queue = new Map(); // symbol → { promise, resolve, reject }
+  /** @type {Map<string, { promise: Promise<Quote>, resolve: (quote: Quote) => void, reject: (error: Error) => void }>} */
+  #queue = new Map();
   #scheduled = false;
 
-  /** fetchBatch(symbols) → Promise<{ quotes: {SYM: quote}, missing: [], failed: {SYM: message} }> */
+  /**
+   * @param {(symbols: string[]) => Promise<QuoteBatchResult>} fetchBatch Loads one batch of quotes.
+   * @param {object} [options]
+   * @param {number} [options.maxBatchSize=60] Largest number of symbols sent in one request; bigger
+   *   batches are split into parallel requests.
+   */
   constructor(fetchBatch, { maxBatchSize = 60 } = {}) {
     this.fetchBatch = fetchBatch;
     this.maxBatchSize = maxBatchSize;
   }
 
+  /**
+   * Queue a symbol for the next batch.
+   * @param {string} symbol Ticker symbol.
+   * @returns {Promise<Quote>} Rejects with `status` 404 for an unknown symbol, 502 when its upstream
+   *   request failed, or the batch request's own error.
+   */
   load(symbol) {
     const pending = this.#queue.get(symbol);
     if (pending) return pending.promise;
@@ -30,6 +45,7 @@ export class QuoteBatcher {
     return promise;
   }
 
+  /** Send everything queued so far, in chunks of `maxBatchSize`, and settle each symbol's promise. */
   #flush() {
     this.#scheduled = false;
     const batch = this.#queue;

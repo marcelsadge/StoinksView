@@ -12,6 +12,61 @@ import {
   drawVolume,
 } from './renderers/guidesRenderer.js';
 
+/** @typedef {import('../services/marketData/seriesUtils.js').Bar} Bar */
+/** @typedef {import('./overlays.js').OverlaySpec} OverlaySpec */
+/** @typedef {import('./overlays.js').ResolvedOverlay} ResolvedOverlay */
+/** @typedef {import('../config.js').ChartType} ChartType */
+
+/**
+ * Chart colors and font, read from CSS custom properties with {@link FALLBACK_THEME} as defaults.
+ * @typedef {object} ChartTheme
+ * @property {string} up Line color when the price is up.
+ * @property {string} down Line color when the price is down.
+ * @property {string} reference Previous-close line.
+ * @property {string} crosshair
+ * @property {string} grid
+ * @property {string} text Axis labels and messages.
+ * @property {string} background
+ * @property {string} font CSS font family.
+ */
+
+/**
+ * A rectangle in CSS pixels.
+ * @typedef {object} Rect
+ * @property {number} left
+ * @property {number} right
+ * @property {number} top
+ * @property {number} bottom
+ * @property {number} [width]
+ * @property {number} [height]
+ */
+
+/**
+ * Everything a renderer needs to draw one frame. `plot` and the scales are absent when there are no bars.
+ * @typedef {object} RenderEnv
+ * @property {CanvasRenderingContext2D} ctx Already scaled for the device pixel ratio.
+ * @property {number} width Canvas width in CSS pixels.
+ * @property {number} height Canvas height in CSS pixels.
+ * @property {ChartTheme} theme
+ * @property {Rect} [plot] Price area.
+ * @property {import('./scales.js').LinearScale} [xScale] Bar index → x.
+ * @property {import('./scales.js').LinearScale} [yScale] Price → y.
+ * @property {Bar[]} [points] Bars being drawn.
+ * @property {number | null} [hoverIndex] Bar under the pointer.
+ * @property {(value: number) => string} [formatPrice]
+ * @property {(value: number, step: number) => string} [formatAxisPrice]
+ */
+
+/**
+ * Data shown by the chart.
+ * @typedef {object} ChartData
+ * @property {Bar[]} points Bars, oldest first.
+ * @property {number | null} reference Baseline price that decides the up/down color.
+ * @property {boolean} showReference Draw the dotted line at `reference`.
+ * @property {number | null} xEnd Timestamp the x axis should extend to (e.g. the session close on 1D).
+ */
+
+/** Colors used when the CSS variables aren't available. */
 const FALLBACK_THEME = {
   up: '#00C805',
   down: '#FF5000',
@@ -28,14 +83,28 @@ const FALLBACK_THEME = {
  * hover "scrub" that reports the bar under the cursor. Knows nothing about tickers or the app; feed
  * it bars + overlay specs and it renders.
  *
- * Events: 'hover' → { index, point } | null
+ * Events: `hover` `({ index, point } | null)` when the bar under the pointer changes, and null
+ * when the pointer leaves or the data is replaced.
  */
 export class StockChart extends EventEmitter {
   #frame = 0;
+  /** @type {{ plot: Rect, volume: Rect | null, xScale: LinearScale, yScale: LinearScale } | null} Cached until data or size changes. */
   #layout = null;
+  /** @type {ResolvedOverlay[]} */
   #resolved = [];
+  /** @type {number | null} */
   #hoverIndex = null;
 
+  /**
+   * Create a chart filling `container` (resizes with it).
+   * @param {HTMLElement} container Element the canvas is appended to; also where CSS theme variables are read.
+   * @param {object} [options]
+   * @param {boolean} [options.interactive=true] Enable the hover scrub.
+   * @param {(t: number) => string} [options.formatTime] Crosshair time label.
+   * @param {(t: number) => string} [options.formatAxisTime] Time-axis tick label.
+   * @param {(value: number) => string} [options.formatPrice] Price labels on lines and markers.
+   * @param {(value: number, step: number) => string} [options.formatAxisPrice] Price-axis tick label.
+   */
   constructor(container, { interactive = true, formatTime, formatAxisTime, formatPrice, formatAxisPrice } = {}) {
     super();
     this.container = container;
@@ -68,7 +137,10 @@ export class StockChart extends EventEmitter {
     this.#resize();
   }
 
-  /** points: [{t,o,h,l,c,v}], reference: baseline price, xEnd: timestamp the x axis should reach. */
+  /**
+   * Show new data. Clears any message and the hover position.
+   * @param {Partial<ChartData>} [data]
+   */
   setData({ points = [], reference = null, showReference = false, xEnd = null } = {}) {
     this.data = { points, reference, showReference, xEnd };
     this.timeIndex = new TimeIndex(points);
@@ -80,7 +152,10 @@ export class StockChart extends EventEmitter {
     this.#invalidate();
   }
 
-  /** Replace the bars (e.g. after a real-time tick) without resetting the hover position. */
+  /**
+   * Replace the bars (e.g. after a real-time tick) without resetting the hover position.
+   * @param {Bar[]} points
+   */
   updatePoints(points) {
     this.data = { ...this.data, points };
     this.timeIndex = new TimeIndex(points);
@@ -88,26 +163,46 @@ export class StockChart extends EventEmitter {
     this.#invalidate();
   }
 
+  /** @returns {boolean} True while the user is scrubbing the chart. */
   get isHovering() {
     return this.#hoverIndex != null;
   }
 
+  /**
+   * @param {ChartType} type How to draw the price.
+   */
   setType(type) {
     if (type === this.type) return;
     this.type = type;
     this.#invalidate();
   }
 
+  /**
+   * Merge display options.
+   * @param {Partial<{ showVolume: boolean, showGrid: boolean }>} options
+   */
   setOptions(options) {
     this.options = { ...this.options, ...options };
     this.#invalidate();
   }
 
+  /**
+   * Replace the overlays drawn on top of the price.
+   * @param {OverlaySpec[] | null | undefined} specs
+   */
   setOverlays(specs) {
     this.overlaySpecs = specs ?? [];
     this.#invalidate();
   }
 
+  /**
+   * Replace any of the label formatters (omitted ones are kept).
+   * @param {object} formatters
+   * @param {(t: number) => string} [formatters.formatTime]
+   * @param {(t: number) => string} [formatters.formatAxisTime]
+   * @param {(value: number) => string} [formatters.formatPrice]
+   * @param {(value: number, step: number) => string} [formatters.formatAxisPrice]
+   */
   setFormatters({ formatTime, formatAxisTime, formatPrice, formatAxisPrice }) {
     if (formatTime) this.formatTime = formatTime;
     if (formatAxisTime) this.formatAxisTime = formatAxisTime;
@@ -116,12 +211,16 @@ export class StockChart extends EventEmitter {
     this.requestRender();
   }
 
-  /** Centered text, e.g. "Loading…" or an error. Cleared by the next setData(). */
+  /**
+   * Centered text, e.g. "Loading…" or an error. Cleared by the next setData().
+   * @param {string | null} text Null removes the message.
+   */
   setMessage(text) {
     this.message = text;
     this.requestRender();
   }
 
+  /** @returns {'up' | 'down'} Whether the last close is at or above the reference (or first open). */
   get trend() {
     const { points, reference } = this.data;
     if (!points.length) return 'up';
@@ -129,7 +228,11 @@ export class StockChart extends EventEmitter {
     return points[points.length - 1].c >= baseline ? 'up' : 'down';
   }
 
-  /** Current value of each indicator overlay at a bar index (defaults to the last bar). */
+  /**
+   * Current value of each indicator overlay at a bar index (defaults to the last bar).
+   * @param {number} [index] Bar index.
+   * @returns {Map<string, number | null>} Value by overlay id (bands report their middle line).
+   */
   overlayValuesAt(index = this.data.points.length - 1) {
     const values = new Map();
     for (const o of this.#resolved) {
@@ -139,6 +242,7 @@ export class StockChart extends EventEmitter {
     return values;
   }
 
+  /** Schedule a redraw on the next animation frame (multiple calls per frame draw once). */
   requestRender() {
     if (this.#frame) return;
     this.#frame = requestAnimationFrame(() => {
@@ -147,18 +251,21 @@ export class StockChart extends EventEmitter {
     });
   }
 
+  /** Stop rendering, stop observing resizes and remove the canvas. */
   destroy() {
     cancelAnimationFrame(this.#frame);
     this.resizeObserver.disconnect();
     this.canvas.remove();
   }
 
+  /** Re-resolve overlays and drop the cached layout after data, type, options or overlays change. */
   #invalidate() {
     this.#resolved = resolveOverlays(this.overlaySpecs, this.data.points, this.timeIndex);
     this.#layout = null;
     this.requestRender();
   }
 
+  /** Match the canvas backing store to the container size and device pixel ratio, then redraw. */
   #resize() {
     const rect = this.container.getBoundingClientRect();
     const dpr = window.devicePixelRatio || 1;
@@ -173,6 +280,10 @@ export class StockChart extends EventEmitter {
     this.#render(); // render synchronously: resizing a canvas clears it
   }
 
+  /**
+   * Work out the plot and volume areas and the x/y scales for the current data and overlays.
+   * @returns {{ plot: Rect, volume: Rect | null, xScale: LinearScale, yScale: LinearScale }}
+   */
   #computeLayout() {
     const { width, height } = this.size;
     const { points, reference, showReference, xEnd } = this.data;
@@ -233,6 +344,7 @@ export class StockChart extends EventEmitter {
     return { plot, volume, xScale, yScale };
   }
 
+  /** Draw one frame: grid, background overlays, reference line, price, foreground overlays, volume, crosshair. */
   #render() {
     const { ctx } = this;
     const { width, height, dpr } = this.size;
@@ -280,6 +392,10 @@ export class StockChart extends EventEmitter {
     if (this.message) drawMessage(env, this.message);
   }
 
+  /**
+   * Snap the hover position to the nearest bar and emit `hover` when it changes.
+   * @param {PointerEvent} event
+   */
   #onPointerMove = (event) => {
     const n = this.data.points.length;
     if (!n || !this.#layout) return;
@@ -291,6 +407,7 @@ export class StockChart extends EventEmitter {
     this.emit('hover', { index, point: this.data.points[index] });
   };
 
+  /** Clear the hover position and emit `hover` with null. */
   #onPointerLeave = () => {
     if (this.#hoverIndex == null) return;
     this.#hoverIndex = null;
@@ -299,6 +416,12 @@ export class StockChart extends EventEmitter {
   };
 }
 
+/**
+ * Run `draw` clipped to the plot area (with a few pixels of slack for line width).
+ * @param {CanvasRenderingContext2D} ctx
+ * @param {Rect} plot
+ * @param {() => void} draw
+ */
 function clipTo(ctx, plot, draw) {
   ctx.save();
   ctx.beginPath();
@@ -308,6 +431,11 @@ function clipTo(ctx, plot, draw) {
   ctx.restore();
 }
 
+/**
+ * Read chart colors from the CSS custom properties in effect on an element.
+ * @param {Element} element
+ * @returns {Partial<ChartTheme>} Only the variables that are set.
+ */
 function readCssTheme(element) {
   const style = getComputedStyle(element);
   const read = (name) => style.getPropertyValue(name).trim();

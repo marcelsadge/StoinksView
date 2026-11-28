@@ -5,8 +5,17 @@ import { readBody, sendJson } from './httpUtils.js';
  * Forwards chat requests to your local model server (Ollama, LM Studio, llama.cpp, vLLM, …) and
  * streams the response back. Going through this proxy means the model server doesn't need CORS.
  */
+/** Request headers passed through to the model server; everything else is dropped. */
 const FORWARDED_HEADERS = ['content-type', 'authorization', 'accept'];
 
+/**
+ * Forward a request to the model server named by `X-LLM-Base-URL` and stream the response back.
+ * The upstream request is cancelled if the browser disconnects.
+ * @param {import('node:http').IncomingMessage} req
+ * @param {import('node:http').ServerResponse} res
+ * @param {URL} url Parsed request URL (path after `/api/llm` is appended to the base URL).
+ * @returns {Promise<void>}
+ */
 export async function handleLlmProxy(req, res, url) {
   const base = String(req.headers['x-llm-base-url'] ?? '').trim();
   if (!base) return sendJson(res, 400, { error: 'Missing X-LLM-Base-URL header.' });

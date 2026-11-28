@@ -2,6 +2,15 @@ import { h, setTrendClass } from '../dom.js';
 import { formatChange, formatPrice } from '../../utils/format.js';
 
 /**
+ * Numbers shown in the header.
+ * @typedef {object} PriceSummary
+ * @property {number} value Price or portfolio value (NaN shows "—").
+ * @property {number} change Change from the baseline.
+ * @property {number} changePct Change in percent.
+ * @property {string} label e.g. "Today" or "Past year".
+ */
+
+/**
  * Big name + price + "+$1.23 (+0.65%) Today" block at the top of a page.
  *   setLoading(true)  → skeleton until real data arrives
  *   preview()         → shows the hovered value while the user scrubs the chart
@@ -9,9 +18,14 @@ import { formatChange, formatPrice } from '../../utils/format.js';
  *   setExtended()     → second line for pre-market / after-hours prices
  */
 export class PriceHeader {
+  /** True while the user scrubs the chart; summaries are stored but not painted. */
   #previewing = false;
   #flashTimer = 0;
 
+  /**
+   * @param {object} [options]
+   * @param {string} [options.title=''] Company name above the price; hidden when empty.
+   */
   constructor({ title = '' } = {}) {
     this.titleEl = h('h1', { class: 'price-header__title', hidden: !title }, title);
     this.valueEl = h('div', { class: 'price-header__value' }, ' ');
@@ -27,39 +41,56 @@ export class PriceHeader {
       this.extendedEl,
     );
     this.currency = 'USD';
+    /** @type {PriceSummary | null} Last numbers from {@link PriceHeader#setSummary}. */
     this.summary = null;
   }
 
+  /** @param {string} title Shown above the price; hidden when empty. */
   setTitle(title) {
     this.titleEl.textContent = title;
     this.titleEl.hidden = !title;
   }
 
+  /** @param {string | null | undefined} currency ISO code for formatting (USD when empty). */
   setCurrency(currency) {
     this.currency = currency || 'USD';
   }
 
+  /** @param {boolean} loading Show skeleton placeholders instead of numbers. */
   setLoading(loading) {
     this.el.classList.toggle('is-loading', loading);
   }
 
-  /** Default (non-hover) numbers. While the user is scrubbing, they're stored and shown afterwards. */
+  /**
+   * Default (non-hover) numbers. While the user is scrubbing, they're stored and shown afterwards.
+   * Also ends the loading state.
+   * @param {PriceSummary} summary
+   */
   setSummary(summary) {
     this.summary = summary;
     this.setLoading(false);
     if (!this.#previewing) this.#paint(summary);
   }
 
+  /**
+   * Show the value under the chart cursor (no change label).
+   * @param {{ value: number, change: number, changePct: number }} point
+   */
   preview({ value, change, changePct }) {
     this.#previewing = true;
     this.#paint({ value, change, changePct, label: '' });
   }
 
+  /** Stop previewing and show the latest summary again. */
   clearPreview() {
     this.#previewing = false;
     if (this.summary) this.#paint(this.summary);
   }
 
+  /**
+   * Briefly pulse the price green or red. Skipped while previewing.
+   * @param {number} direction Positive for up, negative for down, 0 for no flash.
+   */
   flash(direction) {
     if (this.#previewing || !direction) return;
     this.valueEl.classList.remove('flash-up', 'flash-down');
@@ -69,7 +100,10 @@ export class PriceHeader {
     this.#flashTimer = window.setTimeout(() => this.valueEl.classList.remove('flash-up', 'flash-down'), 700);
   }
 
-  /** extended: { price, change, changePct, session: 'pre' | 'post' } or null */
+  /**
+   * Show or hide the pre-market / after-hours line.
+   * @param {import('../../services/marketData/seriesUtils.js').ExtendedQuote | null | undefined} extended
+   */
   setExtended(extended) {
     this.extendedEl.hidden = !extended;
     if (!extended) return;
@@ -82,6 +116,7 @@ export class PriceHeader {
     );
   }
 
+  /** @param {PriceSummary} summary */
   #paint({ value, change, changePct, label }) {
     this.valueEl.textContent = formatPrice(value, this.currency);
     this.changeEl.textContent = Number.isFinite(change) ? formatChange(change, changePct, this.currency) : '';

@@ -10,8 +10,18 @@ const TOGGLES = [
   { key: 'showGrid', label: 'Axes' },
 ];
 
+/** @typedef {import('../../config.js').ChartType} ChartType */
+/** @typedef {import('../../config.js').ChartOptions} ChartOptions */
+
 /** Chart type segmented control plus volume/axes toggles. */
 export class ChartControls {
+  /**
+   * @param {object} options
+   * @param {ChartType} options.type Selected chart type.
+   * @param {ChartOptions} options.options Current display options.
+   * @param {(type: ChartType) => void} options.onTypeChange
+   * @param {(patch: Partial<ChartOptions>) => void} options.onOptionsChange Called with the one toggled option.
+   */
   constructor({ type, options, onTypeChange, onOptionsChange }) {
     this.typeButtons = new Map();
     this.toggleButtons = new Map();
@@ -37,6 +47,10 @@ export class ChartControls {
     this.update({ type, options });
   }
 
+  /**
+   * Reflect the current type and options (omitted ones are kept).
+   * @param {{ type?: ChartType, options?: ChartOptions }} state
+   */
   update({ type = this.type, options = this.options }) {
     this.type = type;
     this.options = options;

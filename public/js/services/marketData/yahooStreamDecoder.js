@@ -3,6 +3,28 @@
  * { "type": "pricing", "message": "<base64>" } where the payload is a protobuf `PricingData`
  * record (the schema open-source clients such as yfinance use). Only the fields we need are mapped.
  */
+
+/**
+ * Decoded `PricingData` message. Fields absent from a message are left out.
+ * @typedef {object} PricingData
+ * @property {string} [id] Symbol.
+ * @property {number} [price] Last trade price.
+ * @property {number} [time] Trade time (epoch milliseconds).
+ * @property {string} [currency]
+ * @property {string} [exchange]
+ * @property {number} [quoteType] Yahoo instrument type code.
+ * @property {number} [marketHours] 0 pre-market, 1 regular, 2 post-market, 3 extended.
+ * @property {number} [changePercent] Change from the previous close, in percent.
+ * @property {number} [dayVolume] Cumulative shares traded today.
+ * @property {number} [dayHigh]
+ * @property {number} [dayLow]
+ * @property {number} [change] Change from the previous close.
+ * @property {string} [shortName]
+ * @property {number} [openPrice]
+ * @property {number} [previousClose]
+ */
+
+/** Protobuf field number → [property name, value type]. Unlisted fields are skipped. */
 const FIELDS = {
   1: ['id', 'string'],
   2: ['price', 'float'],
@@ -23,7 +45,11 @@ const FIELDS = {
 
 const textDecoder = new TextDecoder();
 
-/** Extracts the base64 payload from a raw socket message (JSON envelope or bare base64). */
+/**
+ * Extracts the base64 payload from a raw socket message (JSON envelope or bare base64).
+ * @param {unknown} data `MessageEvent.data` from the streamer socket.
+ * @returns {string | null} The base64 payload, or null for non-pricing or unreadable messages.
+ */
 export function unwrapStreamMessage(data) {
   if (typeof data !== 'string') return null;
   if (!data.startsWith('{')) return data;
@@ -35,6 +61,12 @@ export function unwrapStreamMessage(data) {
   }
 }
 
+/**
+ * Decode a base64 protobuf `PricingData` record.
+ * @param {string} base64 Payload from {@link unwrapStreamMessage}.
+ * @returns {PricingData}
+ * @throws {Error} On truncated input or an unsupported wire type.
+ */
 export function decodePricingData(base64) {
   const binary = atob(base64);
   const bytes = new Uint8Array(binary.length);
@@ -88,6 +120,11 @@ export function decodePricingData(base64) {
   return out;
 }
 
+/**
+ * Decode a zigzag-encoded signed integer (protobuf `sint64`).
+ * @param {number} n Raw varint value.
+ * @returns {number}
+ */
 function zigzag(n) {
   return n % 2 === 0 ? n / 2 : -(n + 1) / 2;
 }

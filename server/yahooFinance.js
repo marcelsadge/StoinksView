@@ -7,13 +7,64 @@
  * Speed: identical concurrent requests share one upstream call, results are cached briefly and
  * served stale-while-revalidate, and quote batches are split into parallel chunks.
  */
+
+/**
+ * Quote fields included in both chart and quote responses. Numbers are null when Yahoo omits them.
+ * @typedef {object} QuoteFields
+ * @property {string} symbol
+ * @property {string} name Long name, falling back to the short name or symbol.
+ * @property {string} currency ISO code.
+ * @property {string} exchange Exchange display name.
+ * @property {string} instrumentType e.g. EQUITY, ETF, CRYPTOCURRENCY.
+ * @property {string} timezone IANA zone of the exchange.
+ * @property {number | null} price Official regular-market price (or the last close).
+ * @property {number | null} previousClose
+ * @property {number | null} change
+ * @property {number | null} changePercent
+ * @property {number | null} dayHigh
+ * @property {number | null} dayLow
+ * @property {number | null} volume
+ * @property {number | null} marketTime When `price` was set (epoch milliseconds).
+ * @property {number | null} fiftyTwoWeekHigh
+ * @property {number | null} fiftyTwoWeekLow
+ */
+
+/**
+ * @typedef {object} Bar
+ * @property {number} t Epoch milliseconds.
+ * @property {number} o
+ * @property {number} h
+ * @property {number} l
+ * @property {number} c
+ * @property {number} v
+ */
+
+/** @typedef {{ start: number, end: number } | null} Session Regular session in epoch milliseconds. */
+
+/** Body of `GET /api/market/chart/:symbol`. @typedef {QuoteFields & { session: Session, points: Bar[] }} ChartResponse */
+
+/** One quote in `GET /api/market/quotes`. @typedef {QuoteFields & { session: Session, spark: Array<{ t: number, c: number }> }} QuoteResponse */
+
+/**
+ * Body of `GET /api/market/quotes`.
+ * @typedef {object} QuotesResult
+ * @property {Record<string, QuoteResponse>} quotes By symbol.
+ * @property {string[]} missing Symbols Yahoo doesn't know.
+ * @property {Record<string, string>} failed Error message by symbol, when its upstream request failed.
+ */
+
 const HOSTS = ['https://query1.finance.yahoo.com', 'https://query2.finance.yahoo.com'];
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
 const TIMEOUT_MS = 8_000;
 const SPARK_BATCH_LIMIT = 20; // Yahoo rejects larger spark batches with HTTP 400
 const MAX_CACHE_ENTRIES = 2_000;
 
+/** A Yahoo request failed; `status` is the HTTP status the API should answer with. */
 export class UpstreamError extends Error {
+  /**
+   * @param {string} message
+   * @param {number} [status=502] 404 (unknown symbol), 429 (rate limited), 504 (timeout) or 502.
+   */
   constructor(message, status = 502) {
     super(message);
     this.status = status;
@@ -22,9 +73,18 @@ export class UpstreamError extends Error {
 
 // ---- generic cache: fresh → serve; stale → serve and refresh in the background; older → fetch -------
 
-const cache = new Map(); // key → { data, fetchedAt }
-const inflight = new Map(); // key → Promise
+/** @type {Map<string, { data: any, fetchedAt: number }>} */
+const cache = new Map();
+/** @type {Map<string, Promise<any>>} Requests in progress, shared by identical callers. */
+const inflight = new Map();
 
+/**
+ * Run `loader` once per key at a time and cache its result.
+ * @template T
+ * @param {string} key
+ * @param {() => Promise<T>} loader
+ * @returns {Promise<T>}
+ */
 function load(key, loader) {
   if (!inflight.has(key)) {
     const promise = loader()
@@ -39,6 +99,15 @@ function load(key, loader) {
   return inflight.get(key);
 }
 
+/**
+ * Stale-while-revalidate cache: younger than `fresh` → cached; younger than `stale` → cached, and
+ * refreshed in the background; older → wait for a new load.
+ * @template T
+ * @param {string} key
+ * @param {{ fresh: number, stale: number }} ttl Ages in milliseconds.
+ * @param {() => Promise<T>} loader
+ * @returns {Promise<T>}
+ */
 function cached(key, { fresh, stale }, loader) {
   const entry = cache.get(key);
   const age = entry ? Date.now() - entry.fetchedAt : Infinity;
@@ -50,6 +119,12 @@ function cached(key, { fresh, stale }, loader) {
   return load(key, loader);
 }
 
+/**
+ * GET a Yahoo API path, trying the second host if the first fails (except on 404).
+ * @param {string} path Path and query, e.g. `/v8/finance/chart/AAPL?range=1d`.
+ * @returns {Promise<any>} Parsed JSON.
+ * @throws {UpstreamError}
+ */
 async function fetchJson(path) {
   let lastError = null;
   for (const host of HOSTS) {
@@ -79,12 +154,25 @@ async function fetchJson(path) {
 
 // ---- chart ------------------------------------------------------------------------------------
 
+/**
+ * Cache lifetimes per range: intraday ranges change quickly, long ranges barely at all.
+ * @param {string} range
+ * @returns {{ fresh: number, stale: number }}
+ */
 function chartTtl(range) {
   if (range === '1d') return { fresh: 5_000, stale: 60_000 };
   if (range === '5d' || range === '1mo') return { fresh: 30_000, stale: 5 * 60_000 };
   return { fresh: 5 * 60_000, stale: 60 * 60_000 };
 }
 
+/**
+ * Bars and quote fields for one symbol (regular session only).
+ * @param {string} symbol Upper-case ticker.
+ * @param {string} range Yahoo range, e.g. `1d`, `5y`.
+ * @param {string} interval Yahoo interval, e.g. `5m`, `1wk`.
+ * @returns {Promise<ChartResponse>}
+ * @throws {UpstreamError} 404 for an unknown symbol.
+ */
 export function getChart(symbol, range, interval) {
   return cached(`chart|${symbol}|${range}|${interval}`, chartTtl(range), async () => {
     const body = await fetchJson(
@@ -101,12 +189,20 @@ export function getChart(symbol, range, interval) {
 const QUOTE_FRESH_MS = 4_000;
 const QUOTE_STALE_MS = 30_000;
 const NOT_FOUND_TTL_MS = 5 * 60_000;
-const quoteCache = new Map(); // `${symbol}|${range}|${interval}` → { data (quote | null), fetchedAt }
-const quoteInflight = new Map(); // same key → Promise<quote | null>
+/** @type {Map<string, { data: QuoteResponse | null, fetchedAt: number }>} Keyed by `${symbol}|${range}|${interval}`; null = unknown symbol. */
+const quoteCache = new Map();
+/** @type {Map<string, Promise<QuoteResponse | null>>} Same key → request in progress. */
+const quoteInflight = new Map();
 
 /**
- * Quotes for many symbols at once. Returns { quotes: {SYM: quote}, missing: [...], failed: {SYM: message} }.
+ * Quotes for many symbols at once. Each symbol is cached on its own, so overlapping batches reuse
+ * each other's results.
  * Unknown symbols land in `missing`; symbols whose batch failed upstream land in `failed`.
+ * @param {string[]} symbols Upper-case tickers (duplicates are ignored).
+ * @param {string} [range='1d'] Range of the sparkline closes.
+ * @param {string} [interval='5m']
+ * @returns {Promise<QuotesResult>}
+ * @throws {UpstreamError} Only when nothing succeeded and at least one batch failed.
  */
 export async function getQuotes(symbols, range = '1d', interval = '5m') {
   const unique = [...new Set(symbols)];
@@ -167,6 +263,14 @@ export async function getQuotes(symbols, range = '1d', interval = '5m') {
   return { quotes, missing, failed };
 }
 
+/**
+ * Fetch one spark batch (≤ {@link SPARK_BATCH_LIMIT} symbols), cache every symbol's result
+ * (including "not found"), and register per-symbol in-flight promises while it runs.
+ * @param {string[]} chunk
+ * @param {string} range
+ * @param {string} interval
+ * @returns {Promise<Record<string, QuoteResponse>>} Found quotes by symbol.
+ */
 function fetchSparkChunk(chunk, range, interval) {
   const request = fetchJson(`/v7/finance/spark?symbols=${chunk.map(encodeURIComponent).join(',')}&range=${range}&interval=${interval}`)
     .catch((error) => {
@@ -196,15 +300,28 @@ function fetchSparkChunk(chunk, range, interval) {
   return request;
 }
 
+/**
+ * @template T
+ * @param {T[]} list
+ * @param {number} size
+ * @returns {Generator<T[]>} Consecutive slices of at most `size` items.
+ */
 function* chunks(list, size) {
   for (let i = 0; i < list.length; i += size) yield list.slice(i, i + size);
 }
 
 // ---- normalization ----------------------------------------------------------------------------
 
+/** @type {(value: any, fallback?: number | null) => number | null} `value` if it's a finite number, else `fallback`. */
 const finite = (value, fallback = null) => (Number.isFinite(value) ? value : fallback);
 
-/** Quote fields shared by chart and spark responses (both carry the same `meta` block). */
+/**
+ * Quote fields shared by chart and spark responses (both carry the same `meta` block).
+ * @param {Record<string, any>} meta Yahoo `meta` object.
+ * @param {string} fallbackSymbol Used when `meta.symbol` is missing.
+ * @param {number | null} lastClose Price fallback when `meta.regularMarketPrice` is missing.
+ * @returns {QuoteFields}
+ */
 function quoteFields(meta, fallbackSymbol, lastClose) {
   const price = finite(meta.regularMarketPrice, lastClose);
   const previousClose = finite(meta.chartPreviousClose, finite(meta.previousClose));
@@ -229,7 +346,12 @@ function quoteFields(meta, fallbackSymbol, lastClose) {
   };
 }
 
-/** The regular session the bars belong to (sizes the 1D x axis); null when it doesn't match. */
+/**
+ * The regular session the bars belong to (sizes the 1D x axis); null when it doesn't match.
+ * @param {Record<string, any>} meta Yahoo `meta` object.
+ * @param {number | undefined} lastTime Newest bar time (epoch milliseconds).
+ * @returns {Session}
+ */
 function sessionOf(meta, lastTime) {
   const regular = meta.currentTradingPeriod?.regular;
   if (!regular?.start || !regular?.end || !Number.isFinite(lastTime)) return null;
@@ -238,6 +360,12 @@ function sessionOf(meta, lastTime) {
   return lastTime >= session.start - 60_000 && lastTime <= session.end ? session : null;
 }
 
+/**
+ * Turn a Yahoo chart result into bars (skipping empty slots) plus quote fields.
+ * @param {Record<string, any>} result `chart.result[0]` from the Yahoo response.
+ * @param {string} symbol Requested symbol.
+ * @returns {ChartResponse}
+ */
 export function normalizeChart(result, symbol) {
   const meta = result.meta ?? {};
   const timestamps = result.timestamp ?? [];
@@ -259,6 +387,9 @@ export function normalizeChart(result, symbol) {
 /**
  * The newest bar's close is the last trade in that bar, which can differ from the official price
  * (e.g. the closing auction). Snap it so the chart ends exactly at the price shown everywhere else.
+ * Only applies when the official price is at least as new as the bar.
+ * @param {{ t: number, c: number, h?: number, l?: number } | undefined} last Newest bar or spark point (mutated).
+ * @param {Record<string, any>} meta Yahoo `meta` object.
  */
 function snapToOfficialPrice(last, meta) {
   const price = finite(meta.regularMarketPrice);
@@ -268,6 +399,11 @@ function snapToOfficialPrice(last, meta) {
   if (last.l !== undefined) last.l = Math.min(last.l, price);
 }
 
+/**
+ * Turn one spark response into quote fields plus sparkline closes.
+ * @param {Record<string, any>} result `spark.result[i].response[0]` from the Yahoo response.
+ * @returns {QuoteResponse}
+ */
 export function normalizeQuote(result) {
   const meta = result.meta ?? {};
   const timestamps = result.timestamp ?? [];

@@ -6,6 +6,13 @@ import { TIMEFRAMES } from '../../config.js';
  * onPreview fires on hover/focus so the page can start loading that range before the click.
  */
 export class TimeframeBar {
+  /**
+   * @param {object} options
+   * @param {string} options.active Selected timeframe id.
+   * @param {(timeframeId: string) => void} options.onChange A range button was clicked.
+   * @param {(timeframeId: string) => void} [options.onPreview] A range button was hovered or focused.
+   * @param {Node | null} [options.trailing] Extra content at the end of the row (e.g. chart controls).
+   */
   constructor({ active, onChange, onPreview, trailing = null }) {
     this.buttons = new Map();
     const group = h(
@@ -32,6 +39,10 @@ export class TimeframeBar {
     this.setActive(active);
   }
 
+  /**
+   * Highlight a button.
+   * @param {string} id Timeframe id.
+   */
   setActive(id) {
     for (const [key, button] of this.buttons) {
       const active = key === id;

@@ -7,14 +7,26 @@ import { formatPrice, formatShares, roundTo } from '../../utils/format.js';
  * Flow: form → review → filled.
  */
 export class OrderPanel {
+  /** @type {'buy' | 'sell'} */
   #side = 'buy';
+  /** @type {'dollars' | 'shares'} What the amount field is in. */
   #unit = 'dollars';
+  /** @type {'form' | 'review' | 'done'} */
   #step = 'form';
+  /** @type {number | null} Latest market price; orders fill at it. */
   #price = null;
+  /** @type {{ shares: number, total: number } | null} Order being reviewed. */
   #pending = null;
+  /** @type {import('../../services/PortfolioService.js').Order | null} */
   #lastOrder = null;
+  /** @type {(() => void) | null} */
   #off = null;
 
+  /**
+   * @param {object} deps
+   * @param {string} deps.symbol Stock being traded.
+   * @param {import('../../services/PortfolioService.js').PortfolioService} deps.portfolio Fills the orders.
+   */
   constructor({ symbol, portfolio }) {
     this.symbol = symbol;
     this.portfolio = portfolio;
@@ -23,16 +35,22 @@ export class OrderPanel {
     this.#off = portfolio.on('change', () => this.#refreshAccount());
   }
 
+  /**
+   * Update the market price (called on load and on every live tick).
+   * @param {number} price
+   */
   setPrice(price) {
     this.#price = price;
     if (this.marketPriceEl) this.marketPriceEl.textContent = formatPrice(price);
     this.#refreshEstimate();
   }
 
+  /** Stop listening to portfolio changes. */
   destroy() {
     this.#off?.();
   }
 
+  /** Rebuild the buy/sell tabs and the current step. */
   #render() {
     const tabs = h(
       'div',
@@ -64,6 +82,7 @@ export class OrderPanel {
     this.#refreshAccount();
   }
 
+  /** Order form: unit (dollars or shares), amount, market price and estimate. */
   #renderForm() {
     const dollars = this.#unit === 'dollars';
     this.amountInput = h('input', {
@@ -108,6 +127,10 @@ export class OrderPanel {
     this.#refreshEstimate();
   }
 
+  /**
+   * Shares and dollar total for the amount entered, at the current price.
+   * @returns {{ shares: number, total: number } | null} Null without a positive amount or price.
+   */
   #quantities() {
     const raw = Number.parseFloat(String(this.amountInput?.value ?? '').replace(/[$,\s]/g, ''));
     if (!(raw > 0) || !(this.#price > 0)) return null;
@@ -115,6 +138,7 @@ export class OrderPanel {
     return { shares: roundTo(raw, 6), total: roundTo(raw * this.#price, 2) };
   }
 
+  /** Show the estimated quantity (dollar orders) or cost/credit (share orders). */
   #refreshEstimate() {
     if (!this.estimateValue?.isConnected) return;
     const q = this.#quantities();
@@ -123,6 +147,7 @@ export class OrderPanel {
     else this.estimateValue.textContent = dollars ? formatShares(q.shares) : formatPrice(q.total);
   }
 
+  /** Validate the amount against buying power or shares owned, then show the review step. */
   #review() {
     const q = this.#quantities();
     if (!q) return this.#showError(this.#price > 0 ? 'Enter an amount greater than zero.' : 'Waiting for a market price…');
@@ -138,6 +163,7 @@ export class OrderPanel {
     this.#renderReview();
   }
 
+  /** Review step: order summary with Submit and Edit. */
   #renderReview() {
     const q = this.#pending;
     const verb = this.#side === 'buy' ? 'buy' : 'sell';
@@ -164,6 +190,7 @@ export class OrderPanel {
     );
   }
 
+  /** Fill the order at the current price; on failure go back to the form with the error. */
   #submit() {
     const q = this.#pending;
     try {
@@ -180,6 +207,7 @@ export class OrderPanel {
     }
   }
 
+  /** Confirmation step after a fill. */
   #renderDone() {
     const order = this.#lastOrder;
     this.body.replaceChildren(
@@ -209,6 +237,7 @@ export class OrderPanel {
     );
   }
 
+  /** Footer: buying power (buy tab) or shares owned (sell tab). */
   #refreshAccount() {
     if (!this.footer) return;
     const owned = this.portfolio.getPosition(this.symbol)?.shares ?? 0;
@@ -218,6 +247,10 @@ export class OrderPanel {
         : `${formatShares(owned)} share${owned === 1 ? '' : 's'} available`;
   }
 
+  /**
+   * Show an error under the form (no-op when the form isn't showing).
+   * @param {string} message
+   */
   #showError(message) {
     if (!this.errorEl?.isConnected) return;
     this.errorEl.textContent = message;
@@ -225,6 +258,12 @@ export class OrderPanel {
   }
 }
 
+/**
+ * Label + control row of the order form.
+ * @param {string} label
+ * @param {Node} control
+ * @returns {HTMLElement}
+ */
 function row(label, control) {
   return h('div', { class: 'order-row' }, h('span', { class: 'order-row__label' }, label), control);
 }

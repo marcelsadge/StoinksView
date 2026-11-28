@@ -7,10 +7,17 @@ import { searchTickers } from '../../data/tickers.js';
  * The highlighted result is preloaded (onPreview) so opening it is instant.
  */
 export class SearchBox {
+  /** @type {{ symbol: string, name: string }[]} */
   #results = [];
+  /** Index of the highlighted result (-1 for none). */
   #active = -1;
   #previewTimer = 0;
 
+  /**
+   * @param {object} options
+   * @param {(symbol: string) => void} options.onSelect A result was chosen (click or Enter).
+   * @param {(symbol: string) => void} [options.onPreview] A result stayed highlighted or hovered for 250 ms.
+   */
   constructor({ onSelect, onPreview }) {
     this.onSelect = onSelect;
     this.onPreview = onPreview;
@@ -30,14 +37,20 @@ export class SearchBox {
     document.addEventListener('pointerdown', this.#onOutside);
   }
 
+  /** Remove the document listener. */
   destroy() {
     document.removeEventListener('pointerdown', this.#onOutside);
   }
 
+  /**
+   * Close the results when clicking anywhere else.
+   * @param {PointerEvent} event
+   */
   #onOutside = (event) => {
     if (!this.el.contains(event.target)) this.#close();
   };
 
+  /** Search the catalog for the query, plus an "Open this ticker" entry for any ticker-shaped text. */
   #update() {
     const query = this.input.value.trim();
     this.#results = query ? searchTickers(query) : [];
@@ -49,6 +62,7 @@ export class SearchBox {
     this.#render();
   }
 
+  /** Draw the result list and preload the highlighted result. */
   #render() {
     this.list.replaceChildren(
       ...this.#results.map((result, index) =>
@@ -73,13 +87,20 @@ export class SearchBox {
     this.#schedulePreview(this.#results[this.#active]?.symbol);
   }
 
-  /** Debounced so typing doesn't fire a request per keystroke. */
+  /**
+   * Debounced so typing doesn't fire a request per keystroke.
+   * @param {string | undefined} symbol Nothing is scheduled without a symbol.
+   */
   #schedulePreview(symbol) {
     window.clearTimeout(this.#previewTimer);
     if (!symbol || !this.onPreview) return;
     this.#previewTimer = window.setTimeout(() => this.onPreview(symbol), 250);
   }
 
+  /**
+   * Arrow keys move the highlight, Enter opens it, Esc closes the list.
+   * @param {KeyboardEvent} event
+   */
   #onKeyDown(event) {
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       if (!this.#results.length) return;
@@ -96,6 +117,10 @@ export class SearchBox {
     }
   }
 
+  /**
+   * Open a result and reset the box.
+   * @param {number} index
+   */
   #choose(index) {
     const result = this.#results[index];
     if (!result) return;
@@ -105,6 +130,7 @@ export class SearchBox {
     this.onSelect(result.symbol);
   }
 
+  /** Hide the results and cancel a pending preload. */
   #close() {
     window.clearTimeout(this.#previewTimer);
     this.#results = [];

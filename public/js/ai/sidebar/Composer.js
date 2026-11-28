@@ -6,6 +6,13 @@ import { icon } from '../../ui/icons.js';
  * the model sees (click to toggle), the approval-mode chip, and a send/stop button.
  */
 export class Composer {
+  /**
+   * @param {object} deps
+   * @param {import('../ChatSession.js').ChatSession} deps.session For busy state and stopping.
+   * @param {import('../aiSettings.js').AISettings} deps.settings The chips toggle `includeContext` and `approvalMode`.
+   * @param {import('../../core/Store.js').Store} deps.store Route and timeframe shown on the context chip.
+   * @param {(text: string) => void} deps.onSubmit Called with the trimmed message.
+   */
   constructor({ session, settings, store, onSubmit }) {
     this.session = session;
     this.settings = settings;
@@ -60,7 +67,11 @@ export class Composer {
     this.#renderSend();
   }
 
-  /** Send the textarea contents, or `text` (e.g. a suggestion chip) without touching the draft. */
+  /**
+   * Send the textarea contents, or `text` (e.g. a suggestion chip) without touching the draft.
+   * Does nothing for blank text or while the session is busy.
+   * @param {string} [text]
+   */
   submit(text) {
     const fromDraft = text === undefined;
     const value = String(fromDraft ? this.textarea.value : text).trim();
@@ -72,10 +83,15 @@ export class Composer {
     this.onSubmit(value);
   }
 
+  /** Focus the prompt box. */
   focus() {
     this.textarea.focus();
   }
 
+  /**
+   * Enter sends, Shift+Enter adds a line, Esc stops a running turn.
+   * @param {KeyboardEvent} event
+   */
   #onKeyDown(event) {
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
@@ -86,11 +102,13 @@ export class Composer {
     }
   }
 
+  /** Grow the textarea with its content, up to 200px. */
   #autosize() {
     this.textarea.style.height = 'auto';
     this.textarea.style.height = `${Math.min(this.textarea.scrollHeight, 200)}px`;
   }
 
+  /** Update the placeholder, the context chip (which chart the model sees) and the approval-mode chip. */
   #renderChips() {
     const s = this.settings.get();
     const route = this.store.get('route');
@@ -117,6 +135,7 @@ export class Composer {
       : 'Chart changes apply immediately. Click to approve each one instead.';
   }
 
+  /** Keyboard hint under the prompt box. */
   #renderHint() {
     const s = this.settings.get();
     this.hint.textContent =
@@ -125,6 +144,7 @@ export class Composer {
         : 'Enter to send · Shift+Enter for a new line';
   }
 
+  /** Send button while idle, stop button while busy. */
   #renderSend() {
     const busy = this.session.busy;
     this.sendButton.innerHTML = icon(busy ? 'stop' : 'arrowUp', 16);

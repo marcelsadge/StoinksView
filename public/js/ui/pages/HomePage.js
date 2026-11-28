@@ -8,6 +8,9 @@ import { TimeframeBar } from '../components/TimeframeBar.js';
 import { ChartStatus } from '../components/ChartStatus.js';
 import { ListsPanel } from '../components/ListsPanel.js';
 
+/** @typedef {import('../../services/PortfolioService.js').ValueSeries} ValueSeries */
+
+/** Number of cards in "Top movers". */
 const MOVER_COUNT = 6;
 
 /**
@@ -16,13 +19,25 @@ const MOVER_COUNT = 6;
  * follows real-time ticks.
  */
 export class HomePage {
+  /** @type {Array<() => void>} Unsubscribe functions. */
   #offs = [];
   #timer = 0;
+  /** Incremented per load, so responses to superseded requests are ignored. */
   #token = 0;
+  /** @type {AbortController | null} */
   #abort = null;
+  /** @type {(ValueSeries & { timeframe: string }) | null} Portfolio value on screen. */
   #valueSeries = null;
+  /** Stops following the holdings' ticks. */
   #unwatch = () => {};
 
+  /**
+   * @param {object} deps
+   * @param {import('../../core/Store.js').Store} deps.store Timeframe.
+   * @param {import('../../services/marketData/MarketDataService.js').MarketDataService} deps.marketData
+   * @param {import('../../services/PortfolioService.js').PortfolioService} deps.portfolio
+   * @param {import('../../services/WatchlistService.js').WatchlistService} deps.watchlist
+   */
   constructor({ store, marketData, portfolio, watchlist }) {
     this.store = store;
     this.marketData = marketData;
@@ -30,6 +45,11 @@ export class HomePage {
     this.watchlist = watchlist;
   }
 
+  /**
+   * Render the page, start loading the portfolio and movers, and refresh every
+   * {@link REFRESH_INTERVAL_MS} while the tab is visible.
+   * @param {HTMLElement} root
+   */
   mount(root) {
     const warm = (symbol) => this.marketData.warm(symbol, this.store.get('timeframe'));
     this.header = new PriceHeader();
@@ -89,6 +109,7 @@ export class HomePage {
     }, REFRESH_INTERVAL_MS);
   }
 
+  /** Stop the refresh timer, cancel requests and unsubscribe. */
   unmount() {
     window.clearInterval(this.#timer);
     this.#abort?.abort();
@@ -98,6 +119,12 @@ export class HomePage {
     this.lists.destroy();
   }
 
+  /**
+   * Load the portfolio value series for the current timeframe (seeding starter positions first if
+   * needed). The chart only appears once every holding's prices have loaded.
+   * @param {object} [options]
+   * @param {boolean} [options.background=false] Periodic refresh: no loading state, and a failure keeps the current chart.
+   */
   async #loadPortfolio({ background = false } = {}) {
     const token = ++this.#token;
     this.#abort?.abort();
@@ -142,6 +169,7 @@ export class HomePage {
     }
   }
 
+  /** Portfolio value and change for the range; sets the page's up/down color. */
   #renderHeader() {
     const series = this.#valueSeries;
     const value = series.points.at(-1).c;
@@ -155,7 +183,10 @@ export class HomePage {
     this.el.dataset.trend = change >= 0 ? 'up' : 'down';
   }
 
-  /** Follow real-time ticks for every holding and move the portfolio's latest value with them. */
+  /**
+   * Follow real-time ticks for every holding and move the portfolio's latest value with them.
+   * @param {{ symbol: string, shares: number, lastPrice: number }[]} holdings
+   */
   #watchHoldings(holdings) {
     this.#unwatch();
     this.#unwatch = this.marketData.watch(
@@ -164,6 +195,10 @@ export class HomePage {
     );
   }
 
+  /**
+   * Recompute the current value from the latest quotes and update the chart's last point.
+   * @param {{ symbol: string, shares: number, lastPrice: number }[]} holdings
+   */
   #onTick(holdings) {
     const series = this.#valueSeries;
     if (!series) return;
@@ -177,6 +212,7 @@ export class HomePage {
     this.header.flash(Math.sign(value - previous));
   }
 
+  /** "Top movers": catalog stocks with the largest absolute change today, from one batched quote request. */
   async #loadMovers() {
     const symbols = TICKER_SYMBOLS.filter((symbol) => TICKERS[symbol].kind === 'stock');
     // All of these resolve from a single batched request.
@@ -204,6 +240,10 @@ export class HomePage {
     );
   }
 
+  /**
+   * Chart scrub: preview the hovered value, or restore the header.
+   * @param {{ index: number, point: import('../../services/marketData/seriesUtils.js').Bar } | null} hover
+   */
   #onHover(hover) {
     const series = this.#valueSeries;
     if (!hover || !series) {

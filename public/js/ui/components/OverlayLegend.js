@@ -7,14 +7,25 @@ import { overlayTitle } from '../../chart/overlays.js';
  * line indicators and a remove button on each.
  */
 export class OverlayLegend {
+  /**
+   * @param {object} options
+   * @param {(id: string) => void} options.onRemove A chip's × was clicked.
+   * @param {() => void} options.onClear "Clear all" was clicked (shown with two or more overlays).
+   * @param {(value: number) => string} options.formatPrice Formats indicator values.
+   */
   constructor({ onRemove, onClear, formatPrice }) {
     this.onRemove = onRemove;
     this.onClear = onClear;
     this.formatPrice = formatPrice;
+    /** @type {Map<string, HTMLElement>} Value slot of each chip, by overlay id. */
     this.valueEls = new Map();
     this.el = h('div', { class: 'overlay-legend', hidden: true });
   }
 
+  /**
+   * Rebuild the chips. The legend hides itself when there are none.
+   * @param {import('../../chart/overlays.js').OverlaySpec[]} specs
+   */
   setOverlays(specs) {
     this.valueEls.clear();
     const chips = specs.map((spec) => {
@@ -44,7 +55,10 @@ export class OverlayLegend {
     this.el.hidden = specs.length === 0;
   }
 
-  /** values: Map(id → number|null), from StockChart.overlayValuesAt(). */
+  /**
+   * Show each indicator's value (blank for overlays without one).
+   * @param {Map<string, number | null>} values By overlay id, from `StockChart.overlayValuesAt()`.
+   */
   setValues(values) {
     for (const [id, el] of this.valueEls) {
       const value = values.get(id);

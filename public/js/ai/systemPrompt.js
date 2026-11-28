@@ -1,6 +1,11 @@
 /**
  * Builds the system prompt sent with every request. The chart context is regenerated each step,
  * so the model always sees the chart as it is right now.
+ * @param {object} options
+ * @param {string | null} [options.context] Chart description (from `ChartController.describeForPrompt`), or null to leave it out.
+ * @param {'native' | 'prompt'} options.toolMode With `prompt`, the tool list and calling format are written into the prompt.
+ * @param {import('./tools/ToolRegistry.js').ToolRegistry} options.tools Available tools.
+ * @returns {string}
  */
 export function buildSystemPrompt({ context, toolMode, tools }) {
   const lines = [

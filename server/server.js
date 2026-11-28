@@ -21,6 +21,10 @@ const PUBLIC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '.
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '127.0.0.1';
 
+/**
+ * Request router: `/api/*` (same-origin requests only) first, then static files for GET/HEAD.
+ * Unhandled errors become a 500 (or a dropped connection if the response already started).
+ */
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   try {

@@ -1,6 +1,26 @@
 import { EventEmitter } from '../../core/EventEmitter.js';
 import { decodePricingData, unwrapStreamMessage } from './yahooStreamDecoder.js';
 
+/** @typedef {import('./seriesUtils.js').Quote} Quote */
+
+/**
+ * A real-time price update.
+ * @typedef {object} Tick
+ * @property {string} symbol Ticker symbol.
+ * @property {number} price Trade price.
+ * @property {number} time Trade time (epoch milliseconds).
+ * @property {number} [change] Change from the previous close.
+ * @property {number} [changePercent] Change in percent.
+ * @property {number} [dayHigh]
+ * @property {number} [dayLow]
+ * @property {number} [dayVolume] Cumulative shares traded today.
+ * @property {number} [previousClose] Only sent by the stream.
+ * @property {number} marketHours 0 pre-market, 1 regular, 2 post-market, 3 extended (polled ticks are always 1).
+ * @property {'stream' | 'poll'} source Whether the tick came from the WebSocket or the polling fallback.
+ */
+
+/** @typedef {'idle' | 'connecting' | 'streaming' | 'polling'} FeedStatus */
+
 const RECONNECT_BASE_MS = 1_000;
 const RECONNECT_MAX_MS = 30_000;
 const FAILURES_BEFORE_POLLING = 3;
@@ -13,34 +33,50 @@ const IDLE_DISCONNECT_MS = 15_000;
  * Subscriptions are reference-counted across the app. If the socket keeps failing, the feed falls
  * back to polling batch quotes through the local server, and keeps retrying the socket.
  *
- * Events: 'tick' → { symbol, price, time, change, changePercent, dayHigh, dayLow, dayVolume, marketHours, source }
- *         'status' → 'idle' | 'connecting' | 'streaming' | 'polling'
+ * Events:
+ * - `tick` `(tick: Tick)` for every price update of a subscribed symbol.
+ * - `status` `(status: FeedStatus)` when the connection state changes.
  */
 export class LivePriceFeed extends EventEmitter {
+  /** @type {Map<string, number>} Subscriber count per symbol. */
   #counts = new Map();
+  /** @type {WebSocket | null} */
   #ws = null;
+  /** @type {FeedStatus} */
   #status = 'idle';
   #failures = 0;
   #reconnectTimer = 0;
   #pollTimer = 0;
   #idleTimer = 0;
 
-  /** pollQuotes(symbols) → Promise<{ [symbol]: quote }> is used when streaming isn't possible. */
+  /**
+   * @param {object} options
+   * @param {string} options.url Streamer WebSocket URL.
+   * @param {(symbols: string[]) => Promise<Record<string, Quote>>} options.pollQuotes Loads quotes by
+   *   symbol; used when streaming isn't possible.
+   */
   constructor({ url, pollQuotes }) {
     super();
     this.url = url;
     this.pollQuotes = pollQuotes;
   }
 
+  /** @returns {FeedStatus} Current connection state. */
   get status() {
     return this.#status;
   }
 
+  /** @returns {string[]} Symbols with at least one subscriber. */
   get symbols() {
     return [...this.#counts.keys()];
   }
 
-  /** Start receiving ticks for `symbols`. Returns an unsubscribe function. */
+  /**
+   * Start receiving ticks for `symbols`. Each call adds one reference per symbol; the socket only
+   * unsubscribes a symbol when its last subscriber leaves.
+   * @param {string[]} symbols Ticker symbols (duplicates are ignored).
+   * @returns {() => void} Unsubscribe function (safe to call more than once).
+   */
   subscribe(symbols) {
     const list = [...new Set(symbols)];
     const added = [];
@@ -70,12 +106,21 @@ export class LivePriceFeed extends EventEmitter {
     };
   }
 
+  /**
+   * Symbols gained their first subscriber: subscribe on the socket (or connect), and poll right
+   * away when in fallback mode.
+   * @param {string[]} symbols
+   */
   #onAdded(symbols) {
     if (this.#status === 'polling') this.#poll();
     if (this.#isOpen()) this.#send({ subscribe: symbols });
     else this.#connect();
   }
 
+  /**
+   * Symbols lost their last subscriber: unsubscribe, and schedule a shutdown if nothing is left.
+   * @param {string[]} symbols
+   */
   #onRemoved(symbols) {
     if (this.#isOpen()) this.#send({ unsubscribe: symbols });
     if (this.#counts.size === 0) {
@@ -84,10 +129,12 @@ export class LivePriceFeed extends EventEmitter {
     }
   }
 
+  /** @returns {boolean} True when the socket can send. */
   #isOpen() {
     return this.#ws?.readyState === WebSocket.OPEN;
   }
 
+  /** Open the socket (no-op if one is already open or connecting) and resubscribe on open. */
   #connect() {
     if (typeof WebSocket === 'undefined') {
       this.#startPolling();
@@ -121,6 +168,10 @@ export class LivePriceFeed extends EventEmitter {
     ws.onerror = () => {}; // a close event always follows
   }
 
+  /**
+   * Reconnect with exponential backoff; after {@link FAILURES_BEFORE_POLLING} failures, switch to
+   * polling and retry the socket only occasionally.
+   */
   #handleFailure() {
     this.#failures += 1;
     if (this.#failures >= FAILURES_BEFORE_POLLING) {
@@ -133,6 +184,10 @@ export class LivePriceFeed extends EventEmitter {
     this.#reconnectTimer = window.setTimeout(() => this.#connect(), delay);
   }
 
+  /**
+   * Decode a socket message and emit it as a tick if it's for a subscribed symbol.
+   * @param {unknown} data `MessageEvent.data`.
+   */
   #onMessage(data) {
     const payload = unwrapStreamMessage(data);
     if (!payload) return;
@@ -158,6 +213,10 @@ export class LivePriceFeed extends EventEmitter {
     });
   }
 
+  /**
+   * Send a JSON control message on the open socket.
+   * @param {{ subscribe?: string[], unsubscribe?: string[] }} message
+   */
   #send(message) {
     try {
       this.#ws.send(JSON.stringify(message));
@@ -168,6 +227,7 @@ export class LivePriceFeed extends EventEmitter {
 
   // ---- polling fallback -----------------------------------------------------------------------
 
+  /** Enter fallback mode: poll quotes every {@link POLL_INTERVAL_MS}, starting now. */
   #startPolling() {
     if (this.#status !== 'polling') this.#setStatus('polling');
     if (!this.#pollTimer) {
@@ -181,6 +241,7 @@ export class LivePriceFeed extends EventEmitter {
     this.#pollTimer = 0;
   }
 
+  /** Fetch quotes for every subscribed symbol and emit them as ticks. Skipped while the tab is hidden. */
   async #poll() {
     if (document.hidden || !this.#counts.size) return;
     let quotes;
@@ -206,6 +267,7 @@ export class LivePriceFeed extends EventEmitter {
     }
   }
 
+  /** Close the socket and stop all timers, unless someone subscribed again in the meantime. */
   #shutdown() {
     if (this.#counts.size) return;
     window.clearTimeout(this.#reconnectTimer);
@@ -217,6 +279,9 @@ export class LivePriceFeed extends EventEmitter {
     this.#setStatus('idle');
   }
 
+  /**
+   * @param {FeedStatus} status New state; emits `status` only when it changes.
+   */
   #setStatus(status) {
     if (status === this.#status) return;
     this.#status = status;
@@ -224,6 +289,11 @@ export class LivePriceFeed extends EventEmitter {
   }
 }
 
+/**
+ * Round to four decimals, removing float32 noise from streamed prices.
+ * @param {number | undefined} value
+ * @returns {number | undefined} Undefined for a non-finite value.
+ */
 function round(value) {
   return Number.isFinite(value) ? Math.round(value * 10_000) / 10_000 : undefined;
 }

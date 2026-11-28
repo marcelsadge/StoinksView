@@ -6,44 +6,81 @@ import { toIsoForModel } from '../utils/time.js';
 import { createOverlaySpec, describeOverlay, overlayTitle } from './overlays.js';
 import { TimeIndex } from './scales.js';
 
+/** @typedef {import('../core/Store.js').Store} Store */
+/** @typedef {import('../core/Router.js').Router} Router */
+/** @typedef {import('../services/marketData/MarketDataService.js').MarketDataService} MarketDataService */
+/** @typedef {import('../services/marketData/seriesUtils.js').Series} Series */
+/** @typedef {import('../config.js').ChartType} ChartType */
+/** @typedef {import('../config.js').ChartOptions} ChartOptions */
+/** @typedef {import('./overlays.js').OverlaySpec} OverlaySpec */
+/** @typedef {import('./overlays.js').OverlayType} OverlayType */
+
+/**
+ * JSON-friendly result of a controller action, handed straight back to the model as a tool result.
+ * Always has a human-readable `message`; other keys depend on the action.
+ * @typedef {{ message: string } & Record<string, any>} ActionResult
+ */
+
 const SYMBOL_PATTERN = /^[A-Z0-9.\-^=]{1,12}$/;
+/** Tool argument name → `ChartOptions` property. */
 const OPTION_KEYS = { show_volume: 'showVolume', show_previous_close: 'showPreviousClose', show_grid: 'showGrid' };
 
 /**
  * The one place that changes what the chart shows. UI controls and the AI tools both call these
  * methods; they update the store, and the stock page re-renders from the store. Every method returns
  * a plain, JSON-friendly result (with a human `message`) that can be handed straight back to a model.
+ *
+ * Errors are thrown with messages written for the model (they say what to do instead).
  */
 export class ChartController {
+  /**
+   * @param {object} deps
+   * @param {Store} deps.store Holds `route`, `timeframe`, `chartType`, `chartOptions` and `overlays`.
+   * @param {MarketDataService} deps.marketData
+   * @param {Router} deps.router
+   */
   constructor({ store, marketData, router }) {
     this.store = store;
     this.marketData = marketData;
     this.router = router;
   }
 
+  /** @returns {string | null} Symbol of the open stock page, or null on the home page. */
   get symbol() {
     const route = this.store.get('route');
     return route?.name === 'stock' ? route.symbol : null;
   }
 
+  /** @returns {string} Current timeframe id. */
   get timeframe() {
     return this.store.get('timeframe');
   }
 
+  /** @returns {ChartType} */
   get chartType() {
     return this.store.get('chartType');
   }
 
+  /** @returns {ChartOptions} */
   get chartOptions() {
     return this.store.get('chartOptions');
   }
 
+  /**
+   * @param {string | null} [symbol] Defaults to the open stock.
+   * @returns {OverlaySpec[]} Overlays saved for the symbol (empty if none or no symbol).
+   */
   overlaysFor(symbol = this.symbol) {
     return (symbol && this.store.get('overlays')[symbol]) || [];
   }
 
   // ---- reading -------------------------------------------------------------------------------
 
+  /**
+   * Snapshot of what the chart shows: page, symbol, timeframe, display settings, price summary and
+   * overlays. Never throws; a price-data failure is reported in an `error` field.
+   * @returns {Promise<Record<string, any>>} snake_case keys, as sent to the model by `get_chart_state`.
+   */
   async describe() {
     const symbol = this.symbol;
     const tf = getTimeframe(this.timeframe);
@@ -93,7 +130,10 @@ export class ChartController {
     };
   }
 
-  /** Compact text version of describe() for the system prompt. */
+  /**
+   * Compact text version of describe() for the system prompt.
+   * @returns {Promise<string>} A few "- Key: value" lines.
+   */
   async describeForPrompt() {
     const d = await this.describe();
     if (!d.symbol) {
@@ -121,6 +161,12 @@ export class ChartController {
     return lines.join('\n');
   }
 
+  /**
+   * OHLCV rows for the open chart, downsampled to keep the model's context small.
+   * @param {number} [maxPoints=60] Requested row count, clamped to 10–300.
+   * @returns {Promise<Record<string, any>>} `columns` plus `rows` of [time, open, high, low, close, volume].
+   * @throws {Error} If no stock chart is open or the bars can't be loaded.
+   */
   async getPriceData(maxPoints = 60) {
     const symbol = this.#requireSymbol();
     const tf = getTimeframe(this.timeframe);
@@ -143,6 +189,12 @@ export class ChartController {
 
   // ---- navigation & display ------------------------------------------------------------------
 
+  /**
+   * Open a stock's chart. Loads its bars first, so an unknown symbol fails without navigating.
+   * @param {unknown} input Ticker, with or without a leading `$`, any case.
+   * @returns {Promise<ActionResult>}
+   * @throws {Error} For an invalid or unknown symbol.
+   */
   async setSymbol(input) {
     const symbol = String(input ?? '').trim().replace(/^\$/, '').toUpperCase();
     if (!SYMBOL_PATTERN.test(symbol)) throw new Error(`"${input}" doesn't look like a ticker symbol.`);
@@ -159,6 +211,12 @@ export class ChartController {
     };
   }
 
+  /**
+   * Switch the chart range.
+   * @param {unknown} id Timeframe id, any case (e.g. `1y`).
+   * @returns {Promise<ActionResult>}
+   * @throws {Error} For an unknown timeframe.
+   */
   async setTimeframe(id) {
     const timeframe = TIMEFRAME_IDS.find((t) => t.toLowerCase() === String(id).trim().toLowerCase());
     if (!timeframe) throw new Error(`Unknown timeframe "${id}". Use one of: ${TIMEFRAME_IDS.join(', ')}.`);
@@ -174,6 +232,11 @@ export class ChartController {
     };
   }
 
+  /**
+   * @param {unknown} type `line`, `area` or `candlestick`.
+   * @returns {ActionResult}
+   * @throws {Error} For an unknown chart type.
+   */
   setChartType(type) {
     const chartType = CHART_TYPES.find((t) => t === String(type).trim().toLowerCase());
     if (!chartType) throw new Error(`Unknown chart type "${type}". Use one of: ${CHART_TYPES.join(', ')}.`);
@@ -181,6 +244,12 @@ export class ChartController {
     return { chart_type: chartType, message: `Chart type set to ${chartType}.` };
   }
 
+  /**
+   * Turn display options on or off. Keys that aren't booleans are ignored.
+   * @param {{ show_volume?: boolean, show_previous_close?: boolean, show_grid?: boolean }} options
+   * @returns {ActionResult}
+   * @throws {Error} If no option was given.
+   */
   setChartOptions(options) {
     const patch = {};
     for (const [key, prop] of Object.entries(OPTION_KEYS)) {
@@ -196,6 +265,14 @@ export class ChartController {
 
   // ---- overlays ------------------------------------------------------------------------------
 
+  /**
+   * Validate and add an overlay to the open stock. The result may include `warnings` when the
+   * overlay won't be visible on the current timeframe.
+   * @param {OverlayType} type
+   * @param {Record<string, any>} params Tool arguments (see `createOverlaySpec`).
+   * @returns {Promise<ActionResult>} Includes the new overlay's `id`.
+   * @throws {Error} If no stock is open or the parameters are invalid.
+   */
   async addOverlay(type, params) {
     const symbol = this.#requireSymbol();
     const series = await this.#series();
@@ -209,6 +286,11 @@ export class ChartController {
     return result;
   }
 
+  /**
+   * @param {unknown} id Overlay id, e.g. `o2`.
+   * @returns {ActionResult}
+   * @throws {Error} If no stock is open or no overlay has that id (the message lists the current ones).
+   */
   removeOverlay(id) {
     const symbol = this.#requireSymbol();
     const overlays = this.overlaysFor(symbol);
@@ -221,6 +303,11 @@ export class ChartController {
     return { removed: target.id, message: `Removed ${overlayTitle(target)} from ${symbol}.` };
   }
 
+  /**
+   * Remove every overlay from the open stock.
+   * @returns {ActionResult} `removed` is the number of overlays removed.
+   * @throws {Error} If no stock is open.
+   */
   clearOverlays() {
     const symbol = this.#requireSymbol();
     const count = this.overlaysFor(symbol).length;
@@ -230,18 +317,29 @@ export class ChartController {
 
   // ---- helpers -------------------------------------------------------------------------------
 
+  /**
+   * @returns {string} The open stock's symbol.
+   * @throws {Error} If no stock chart is open.
+   */
   #requireSymbol() {
     const symbol = this.symbol;
     if (!symbol) throw new Error('No stock chart is open. Call set_symbol to open a ticker first.');
     return symbol;
   }
 
+  /** @returns {Promise<Series>} Bars for the open stock and timeframe. */
   #series() {
     return this.marketData.getSeries(this.#requireSymbol(), this.timeframe);
   }
 }
 
-/** Hints returned to the model so it can self-correct (e.g. a 200-bar SMA on a 78-bar chart). */
+/**
+ * Hints returned to the model so it can self-correct (e.g. a 200-bar SMA on a 78-bar chart).
+ * @param {OverlaySpec} spec The overlay just added.
+ * @param {Series} series Bars on screen.
+ * @param {string} timeframe Timeframe id.
+ * @returns {string[]} Empty when the overlay looks fine.
+ */
 function overlayWarnings(spec, series, timeframe) {
   const warnings = [];
   const points = series.points;
