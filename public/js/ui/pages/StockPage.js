@@ -3,6 +3,7 @@ import { MOVING_AVERAGE_TIMEFRAME, REFRESH_INTERVAL_MS, getTimeframe } from '../
 import { getTicker } from '../../data/tickers.js';
 import { StockChart } from '../../chart/StockChart.js';
 import { indicatorOverlaySpecs } from '../../chart/overlays.js';
+import { RsiPane } from '../components/RsiPane.js';
 import { summarizeSeries } from '../../services/marketData/seriesUtils.js';
 import { loadMacroSeriesFor } from '../../services/macroData.js';
 import {
@@ -18,6 +19,7 @@ import { ChartControls } from '../components/ChartControls.js';
 import { ChartStatus } from '../components/ChartStatus.js';
 import { OverlayLegend } from '../components/OverlayLegend.js';
 import { MovingAveragesPanel } from '../components/MovingAveragesPanel.js';
+import { ListsPanel } from '../components/ListsPanel.js';
 import { FullscreenChart } from '../components/FullscreenChart.js';
 import { icon } from '../icons.js';
 
@@ -125,6 +127,11 @@ export class StockPage {
     this.statsGrid = h('div', { class: 'stats-grid' });
     this.movingAverages = new MovingAveragesPanel({ symbol: this.symbol, marketData: this.marketData });
     this.watchButton = h('button', { class: 'btn btn--outline btn--block', type: 'button', onclick: () => this.watchlist.toggle(this.symbol) });
+    this.lists = new ListsPanel({
+      watchlist: this.watchlist,
+      marketData: this.marketData,
+      onPreview: (symbol) => this.marketData.warm(symbol, this.store.get('timeframe')),
+    });
 
     this.el = h(
       'div',
@@ -135,15 +142,18 @@ export class StockPage {
         this.header.el,
         this.notFound,
         this.chartSection,
+        h('section', { class: 'section section--ma' }, this.movingAverages.el),
         this.#aboutSection(),
         h('section', { class: 'section' }, h('h2', { class: 'section__title' }, 'Key statistics'), this.statsGrid),
         h('p', { class: 'page-disclaimer' }, 'Market data from Yahoo Finance and TradingView; real-time where available. StoinksView is for analysis only, and nothing here is financial advice.'),
       ),
-      h('aside', { class: 'page__side' }, h('div', { class: 'side-stack' }, this.movingAverages.el, this.watchButton)),
+      h('aside', { class: 'page__side' }, h('div', { class: 'side-stack' }, this.watchButton, this.lists.el)),
     );
     root.append(this.el);
 
     this.chart = new StockChart(this.chartHost, { formatPrice: priceFormat });
+    this.rsiPane = new RsiPane({ chart: this.chart, store: this.store });
+    this.timeframeBar.el.after(this.rsiPane.el);
     this.chart.on('hover', (hover) => this.#onHover(hover));
     this.#applyChartSettings();
     this.#applyOverlays();
@@ -160,6 +170,7 @@ export class StockPage {
       this.store.watch('chartOptions', () => this.#applyChartSettings()),
       this.store.watch('overlays', () => this.#applyOverlays()),
       this.store.watch('indicators', () => this.#applyOverlays()),
+      this.store.watch('indicatorSettings', () => this.#applyOverlays()),
       this.watchlist.on('change', () => this.#syncWatchButton()),
       this.marketData.watch([this.symbol], (update) => this.#onLiveUpdate(update)),
       this.marketData.on('stream-status', () => this.#renderBadge()),
@@ -176,6 +187,7 @@ export class StockPage {
       this.movingAverages.load();
       this.#loadDailyHistory();
       this.#loadMacroSeries();
+      this.lists.refresh();
     }, REFRESH_INTERVAL_MS);
   }
 
@@ -186,8 +198,10 @@ export class StockPage {
     window.clearInterval(this.#timer);
     this.#abort?.abort();
     for (const off of this.#offs) off();
+    this.rsiPane.destroy();
     this.chart.destroy();
     this.movingAverages.destroy();
+    this.lists.destroy();
   }
 
   // ---- loading -----------------------------------------------------------------------------
@@ -236,6 +250,11 @@ export class StockPage {
     } catch {
       // the chart area explains what went wrong
     }
+    // After the quote, so the quote's (older) extended price can't overwrite this one.
+    const [extended, futures] = await Promise.all([this.marketData.getExtended(this.symbol), this.marketData.getFutures(this.symbol)]);
+    if (this.#unmounted) return;
+    this.header.setExtended(extended);
+    this.header.setFutures(futures);
     try {
       this.#stats = await this.marketData.getStats(this.symbol);
       this.#renderStats(this.#stats);
@@ -415,7 +434,7 @@ export class StockPage {
 
   /** Show this symbol's overlays and the active indicators on the chart and in the legend. */
   #applyOverlays() {
-    const specs = [...this.controller.overlaysFor(this.symbol), ...indicatorOverlaySpecs(this.store.get('indicators'))];
+    const specs = [...this.controller.overlaysFor(this.symbol), ...indicatorOverlaySpecs(this.store.get('indicators'), this.store.get('indicatorSettings'))];
     for (const chart of this.#charts()) chart.setOverlays(specs);
     this.legend.setOverlays(specs);
     this.legend.setValues(this.chart.overlayValuesAt());
@@ -427,7 +446,7 @@ export class StockPage {
    * Load the economic series (e.g. Global M2) that the active indicators draw. Failures are quiet.
    * @param {import('../../chart/overlays.js').OverlaySpec[]} [specs] Defaults to the active indicators.
    */
-  #loadMacroSeries(specs = indicatorOverlaySpecs(this.store.get('indicators'))) {
+  #loadMacroSeries(specs = indicatorOverlaySpecs(this.store.get('indicators'), this.store.get('indicatorSettings'))) {
     loadMacroSeriesFor(specs, (source, points) => {
       if (this.#unmounted) return;
       for (const chart of this.#charts()) chart.setMacroSeries(source, points);
@@ -466,6 +485,7 @@ export class StockPage {
       onRemoveOverlay: (id) => this.controller.removeOverlay(id),
       onClearOverlays: () => this.controller.clearOverlays(),
       indicatorsPanel: this.indicatorsPanel,
+      store: this.store,
       onClose: () => {
         this.#fullscreen = null;
         if (!this.#unmounted) this.fullscreenButton.focus({ preventScroll: true });

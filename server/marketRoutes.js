@@ -1,6 +1,8 @@
 import { sendJson } from './httpUtils.js';
 import { getChart, getQuotes } from './yahooFinance.js';
 import { getGlobalM2 } from './globalM2.js';
+import { getExtendedHours } from './afterHours.js';
+import { getStockFutures } from './stockFutures.js';
 import { getTradingViewChart, getTradingViewQuotes, isTradingViewSymbol } from './tradingViewMarket.js';
 
 /**
@@ -8,7 +10,9 @@ import { getTradingViewChart, getTradingViewQuotes, isTradingViewSymbol } from '
  * interest rate from TradingView via tradingViewMarket.js, in the same response shapes):
  *   GET /api/market/chart/:symbol?range=1d&interval=5m   → bars + quote fields for one symbol
  *   GET /api/market/quotes?symbols=AAPL,MSFT&range=1d     → quotes + sparkline closes for many symbols
- *   GET /api/macro/global-m2                              → daily Global M2 in USD (TradingView + Yahoo FX)
+ *   GET /api/market/extended/:symbol                    → pre-market / after-hours price, or null
+ *   GET /api/market/futures/:symbol                     → 24/7 stock futures price (Hyperliquid), or null
+ *   GET /api/macro/global-m2                             → daily Global M2 in USD (TradingView + Yahoo FX)
  */
 const VALID_RANGES = new Set(['1d', '5d', '1mo', '3mo', '6mo', 'ytd', '1y', '2y', '5y', '10y', 'max']);
 const VALID_INTERVALS = new Set(['1m', '2m', '5m', '15m', '30m', '60m', '90m', '1h', '1d', '5d', '1wk', '1mo', '3mo']);
@@ -105,6 +109,70 @@ export async function handleQuotes(req, res, url) {
   } catch (error) {
     sendUpstreamError(res, error);
   }
+}
+
+/**
+ * `GET /api/market/extended/:symbol` → `{ extended: ExtendedHoursQuote | null }`. Null during regular
+ * hours and for symbols without extended-hours trading (including TradingView-only symbols).
+ * @param {IncomingMessage} req
+ * @param {ServerResponse} res
+ * @param {URL} url Parsed request URL.
+ * @returns {Promise<void>}
+ */
+export async function handleExtended(req, res, url) {
+  const symbol = readSymbol(req, res, url, '/api/market/extended/');
+  if (!symbol) return;
+  if (isTradingViewSymbol(symbol)) return sendJson(res, 200, { extended: null });
+  try {
+    sendJson(res, 200, { extended: await getExtendedHours(symbol) });
+  } catch (error) {
+    sendUpstreamError(res, error);
+  }
+}
+
+/**
+ * `GET /api/market/futures/:symbol` → `{ futures: StockFuturesQuote | null }`. Null during the
+ * regular session and for tickers without a live stock-futures market.
+ * @param {IncomingMessage} req
+ * @param {ServerResponse} res
+ * @param {URL} url Parsed request URL.
+ * @returns {Promise<void>}
+ */
+export async function handleFutures(req, res, url) {
+  const symbol = readSymbol(req, res, url, '/api/market/futures/');
+  if (!symbol) return;
+  if (isTradingViewSymbol(symbol)) return sendJson(res, 200, { futures: null });
+  try {
+    sendJson(res, 200, { futures: await getStockFutures(symbol) });
+  } catch (error) {
+    sendUpstreamError(res, error);
+  }
+}
+
+/**
+ * Validate the method and read the upper-case symbol after `prefix`; answers 405/400 itself.
+ * @param {IncomingMessage} req
+ * @param {ServerResponse} res
+ * @param {URL} url
+ * @param {string} prefix Path before the symbol.
+ * @returns {string | null} Null when a response was already sent.
+ */
+function readSymbol(req, res, url, prefix) {
+  if (req.method !== 'GET') {
+    sendJson(res, 405, { error: 'Method not allowed' });
+    return null;
+  }
+  let symbol = '';
+  try {
+    symbol = decodeURIComponent(url.pathname.slice(prefix.length)).trim().toUpperCase();
+  } catch {
+    // falls through to the 400 below
+  }
+  if (!SYMBOL_PATTERN.test(symbol)) {
+    sendJson(res, 400, { error: 'Invalid symbol' });
+    return null;
+  }
+  return symbol;
 }
 
 /**

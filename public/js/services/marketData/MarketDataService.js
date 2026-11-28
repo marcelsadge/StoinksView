@@ -4,6 +4,8 @@ import { LiveDataSource, toQuote } from './LiveDataSource.js';
 import { SimulatedDataSource } from './SimulatedDataSource.js';
 import { LivePriceFeed } from './LivePriceFeed.js';
 import { QuoteBatcher } from './QuoteBatcher.js';
+import { AfterHours } from './AfterHours.js';
+import { StockFutures } from './StockFutures.js';
 import { applyTick, quoteFromSeries, summarizeSeries } from './seriesUtils.js';
 
 /** @typedef {import('./seriesUtils.js').Series} Series */
@@ -51,6 +53,8 @@ import { applyTick, quoteFromSeries, summarizeSeries } from './seriesUtils.js';
 const SERIES_TTL_MS = { '1D': 30_000, '1W': 120_000, '1M': 300_000 };
 const DEFAULT_SERIES_TTL_MS = 600_000;
 const QUOTE_TTL_MS = 15_000;
+/** Keep a tick's extended-hours price this long even if the server reports none (it may lag). */
+const EXTENDED_TICK_GRACE_MS = 120_000;
 const MAX_CACHED_SERIES = 300;
 
 /**
@@ -91,6 +95,8 @@ export class MarketDataService extends EventEmitter {
     this.live = new LiveDataSource();
     this.simulated = new SimulatedDataSource();
     this.batcher = new QuoteBatcher((symbols) => this.live.getQuotes(symbols));
+    this.afterHours = new AfterHours();
+    this.futures = new StockFutures();
     this.feed = new LivePriceFeed({ url: PRICE_STREAM_URL, pollQuotes: (symbols) => this.#pollQuotes(symbols) });
     this.feed.on('tick', (tick) => this.#onTick(tick));
     this.feed.on('status', (status) => this.emit('stream-status', status));
@@ -124,6 +130,8 @@ export class MarketDataService extends EventEmitter {
     this.mode = mode;
     this.#series.clear();
     this.#quotes.clear();
+    this.afterHours.clear();
+    this.futures.clear();
     this.emit('mode', mode);
   }
 
@@ -262,6 +270,36 @@ export class MarketDataService extends EventEmitter {
    */
   peekQuote(symbol) {
     return this.#quotes.get(symbol)?.quote ?? null;
+  }
+
+  /**
+   * Pre-market / after-hours price for a symbol, also stored on the cached quote as `extended`.
+   * A newer price from a real-time tick wins over the server's.
+   * @param {string} symbol
+   * @returns {Promise<import('./seriesUtils.js').ExtendedQuote | null>} Null when unavailable (always in simulated mode).
+   */
+  async getExtended(symbol) {
+    if (this.mode !== 'live' || !this.liveAvailable) return null;
+    const fetched = await this.afterHours.get(symbol);
+    if (this.mode !== 'live') return null;
+    const entry = this.#quotes.get(symbol);
+    const existing = entry?.quote.extended ?? null;
+    const tickIsNewer = existing && existing.time > (fetched?.time ?? 0) && (fetched || Date.now() - existing.time < EXTENDED_TICK_GRACE_MS);
+    const extended = tickIsNewer ? existing : fetched;
+    if (entry) entry.quote = { ...entry.quote, extended };
+    return extended;
+  }
+
+  /**
+   * 24/7 stock futures price (weekends, holidays, overnight) for a symbol.
+   * @param {string} symbol
+   * @returns {Promise<import('./StockFutures.js').FuturesQuote | null>} Null when unavailable, during
+   *   the regular session, and always in simulated mode.
+   */
+  async getFutures(symbol) {
+    if (this.mode !== 'live' || !this.liveAvailable) return null;
+    const futures = await this.futures.get(symbol);
+    return this.mode === 'live' ? futures : null;
   }
 
   /**

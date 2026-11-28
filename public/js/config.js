@@ -67,15 +67,29 @@ export const HOME_SYMBOL = HOME_SYMBOLS[0];
  * - `moving_averages`: each line is a simple moving average of daily closes over `period` trading days.
  * - `macro_series`: one line of an economic series loaded from the server (`source`), shifted
  *   `offsetDays` later in time and scaled to fit the price range on screen (its units aren't prices).
+ * - `std_dev_channel`: a least-squares trend line through the daily closes of the chosen period
+ *   (`periods`, picked in the panel and saved in `indicatorSettings`), with lines every half standard
+ *   deviation of the closes around it out to ±4. Each line's `sigma` is its distance in deviations.
+ * - `rsi_pane`: not drawn on the price; a separate panel under the chart (see RsiPane) shows the
+ *   `period`-bar RSI of the chart's bars and its `maPeriod`-bar moving average.
+ * - `weekly_band`: two moving averages of weekly closes (each line's `average` is `sma` or `ema`
+ *   over `period` weeks) with the space between them filled in `fillColor`, e.g. the Bull Market
+ *   Support Band. The current week counts with its close so far, so the lines move day by day.
  * @typedef {object} IndicatorPreset
  * @property {string} id Stable id, saved in the `indicators` state.
- * @property {'moving_averages' | 'macro_series'} type
+ * @property {'moving_averages' | 'macro_series' | 'std_dev_channel' | 'rsi_pane' | 'weekly_band'} type
  * @property {string} name Shown in the Indicators panel.
  * @property {string} description One line under the name.
  * @property {Array<{ label: string, color: string, period?: number }>} lines Legend label, color, and
  *   for moving averages the length in trading days.
  * @property {'global-m2'} [source] `macro_series`: which series, see {@link MACRO_SERIES}.
  * @property {number} [offsetDays] `macro_series`: how far the series is shifted forward.
+ * @property {Array<{ id: string, label: string, days: number }>} [periods] `std_dev_channel`: lookback choices.
+ * @property {string} [defaultPeriod] `std_dev_channel`: id of the period used until one is chosen.
+ * @property {string} [halfColor] `std_dev_channel`: color of the dashed half-deviation lines.
+ * @property {number} [period] `rsi_pane`: RSI length in bars.
+ * @property {number} [maPeriod] `rsi_pane`: length of the RSI's moving average in bars.
+ * @property {string} [fillColor] `weekly_band`: color of the shading between the two lines.
  */
 
 /** @type {IndicatorPreset[]} */
@@ -101,7 +115,63 @@ export const INDICATOR_PRESETS = [
     offsetDays: 12 * 7,
     lines: [{ label: 'Global M2 (12W)', color: '#2962FF' }],
   },
+  {
+    id: 'std-dev-channel',
+    type: 'std_dev_channel',
+    name: 'Standard Deviation Channel',
+    description: 'Linear regression trend of daily closes over the chosen period, with lines every half standard deviation out to ±4.',
+    periods: [
+      { id: '1M', label: '1M', days: 30 },
+      { id: '1Y', label: '1Y', days: 365 },
+      { id: '2Y', label: '2Y', days: 730 },
+      { id: '5Y', label: '5Y', days: 1826 },
+    ],
+    defaultPeriod: '1Y',
+    halfColor: '#6B7280',
+    lines: [
+      { sigma: 0, label: 'Trend', color: '#E6E8EA' },
+      { sigma: 1, label: '±1σ', color: '#FF9800' },
+      { sigma: 2, label: '±2σ', color: '#4CAF50' },
+      { sigma: 3, label: '±3σ', color: '#26C6DA' },
+      { sigma: 4, label: '±4σ', color: '#F23645' },
+    ],
+  },
+  {
+    id: 'rsi',
+    type: 'rsi_pane',
+    name: 'Relative Strength Index',
+    description: '14-bar RSI of the chart in a panel under the range buttons, with its 14-bar average. Above 70 is overbought, below 30 oversold.',
+    period: 14,
+    maPeriod: 14,
+    lines: [
+      { label: 'RSI 14', color: '#A970FF' },
+      { label: 'MA 14', color: '#FFD60A' },
+    ],
+  },
+  {
+    id: 'bull-market-support-band',
+    type: 'weekly_band',
+    name: 'Bull Market Support Band',
+    description: '20-week simple and 21-week exponential moving averages of weekly closes, with the band between them shaded.',
+    fillColor: '#FF9800',
+    lines: [
+      { average: 'sma', period: 20, label: '20W SMA', color: '#F23645' },
+      { average: 'ema', period: 21, label: '21W EMA', color: '#22AB94' },
+    ],
+  },
 ];
+
+/**
+ * Period the standard deviation channel uses when none (or an unknown one) is saved.
+ * @param {IndicatorPreset} preset
+ * @param {Record<string, { period?: string }>} [settings] The store's `indicatorSettings`.
+ * @returns {{ id: string, label: string, days: number } | null} Null for presets without periods.
+ */
+export function indicatorPeriod(preset, settings = {}) {
+  if (!preset.periods) return null;
+  const chosen = settings[preset.id]?.period;
+  return preset.periods.find((p) => p.id === chosen) ?? preset.periods.find((p) => p.id === preset.defaultPeriod) ?? preset.periods[0];
+}
 
 /**
  * Economic series the server provides for `macro_series` indicators.

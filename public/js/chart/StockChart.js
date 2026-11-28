@@ -81,6 +81,16 @@ const VERTICAL_PAN_THRESHOLD = 24;
  */
 
 /**
+ * What a frame showed, for panes that follow the chart.
+ * @typedef {object} ChartFrame
+ * @property {Bar[]} points Bars drawn.
+ * @property {Rect} plot Price area (CSS pixels from the canvas' left edge).
+ * @property {LinearScale} xScale Bar index → x.
+ * @property {number} width Canvas width in CSS pixels.
+ * @property {number | null} hoverIndex Bar under the pointer.
+ */
+
+/**
  * Pan/zoom state of a navigable chart. `x` is the visible bar-index window (null = the default
  * fit); `y` is a manual price range (null = autoscale to the visible bars).
  * @typedef {object} ChartView
@@ -124,7 +134,8 @@ const FALLBACK_THEME = {
  *
  * Events: `hover` `({ index, point } | null)` when the bar under the pointer changes, and null
  * when the pointer leaves or the data is replaced; `view` `(ChartView)` when a navigable chart is
- * panned, zoomed or reset.
+ * panned, zoomed or reset; `frame` `(ChartFrame | null)` after every redraw (null without bars), so
+ * panes under the chart (e.g. RSI) can line up with it.
  */
 export class StockChart extends EventEmitter {
   #frame = 0;
@@ -520,6 +531,7 @@ export class StockChart extends EventEmitter {
     const baseEnv = { ctx, width, height, theme: this.theme };
     if (!points.length) {
       if (this.message) drawMessage(baseEnv, this.message);
+      this.emit('frame', null);
       return;
     }
 
@@ -566,6 +578,7 @@ export class StockChart extends EventEmitter {
       }
     }
     if (this.message) drawMessage(env, this.message);
+    this.emit('frame', { points, plot, xScale, width, hoverIndex: this.#hoverIndex });
   }
 
   // ---- navigation (navigable charts) -------------------------------------------------------

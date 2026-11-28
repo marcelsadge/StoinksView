@@ -41,12 +41,13 @@ import { AISidebar } from './ai/sidebar/AISidebar.js';
  * @property {import('./config.js').ChartOptions} chartOptions
  * @property {Record<string, import('./chart/overlays.js').OverlaySpec[]>} overlays Overlays per symbol.
  * @property {string[]} indicators Ids of the chart indicators switched on in the Indicators panel.
+ * @property {Record<string, { period?: string }>} indicatorSettings Per-indicator options, e.g. the standard deviation channel's period.
  * @property {import('./config.js').MarketDataMode} marketDataMode Real or simulated prices.
  * @property {string} homeSymbol Ticker on the home page chart (one of HOME_SYMBOLS).
  */
 
 /** State keys saved to localStorage (`stoinks:app-state`) whenever they change. */
-const PERSISTED_KEYS = ['timeframe', 'chartType', 'chartOptions', 'overlays', 'indicators', 'marketDataMode', 'homeSymbol'];
+const PERSISTED_KEYS = ['timeframe', 'chartType', 'chartOptions', 'overlays', 'indicators', 'indicatorSettings', 'marketDataMode', 'homeSymbol'];
 
 /**
  * Saved state, validated, with defaults for anything missing or unknown. The route always starts
@@ -62,6 +63,7 @@ function loadInitialState() {
     chartOptions: { ...DEFAULT_CHART_OPTIONS, ...(saved.chartOptions ?? {}) },
     overlays: saved.overlays && typeof saved.overlays === 'object' ? saved.overlays : {},
     indicators: Array.isArray(saved.indicators) ? saved.indicators.filter((id) => INDICATOR_IDS.includes(id)) : [],
+    indicatorSettings: saved.indicatorSettings && typeof saved.indicatorSettings === 'object' ? saved.indicatorSettings : {},
     // Older versions had an "auto" mode that silently fell back to simulated prices; it's now "live".
     marketDataMode: MARKET_DATA_MODES.includes(saved.marketDataMode) ? saved.marketDataMode : DEFAULT_MARKET_DATA_MODE,
     homeSymbol: HOME_SYMBOLS.includes(saved.homeSymbol) ? saved.homeSymbol : HOME_SYMBOL,

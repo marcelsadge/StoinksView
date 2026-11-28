@@ -42,6 +42,60 @@ export function ema(values, period) {
 }
 
 /**
+ * Relative Strength Index with Wilder's smoothing (as TradingView and most charting tools compute it).
+ * @param {number[]} values Closes, oldest first.
+ * @param {number} [period=14] Smoothing period in bars.
+ * @returns {(number | null)[]} 0–100; null for the first `period` bars.
+ */
+export function rsi(values, period = 14) {
+  const out = new Array(values.length).fill(null);
+  if (values.length <= period) return out;
+  let gain = 0;
+  let loss = 0;
+  for (let i = 1; i <= period; i++) {
+    const change = values[i] - values[i - 1];
+    if (change > 0) gain += change;
+    else loss -= change;
+  }
+  gain /= period;
+  loss /= period;
+  const value = () => (loss === 0 ? (gain === 0 ? 50 : 100) : 100 - 100 / (1 + gain / loss));
+  out[period] = value();
+  for (let i = period + 1; i < values.length; i++) {
+    const change = values[i] - values[i - 1];
+    gain = (gain * (period - 1) + Math.max(change, 0)) / period;
+    loss = (loss * (period - 1) + Math.max(-change, 0)) / period;
+    out[i] = value();
+  }
+  return out;
+}
+
+/**
+ * Simple moving average of a series with gaps: null until `period` values in a row are available.
+ * @param {(number | null)[]} values
+ * @param {number} period
+ * @returns {(number | null)[]}
+ */
+export function smaOfSeries(values, period) {
+  const out = new Array(values.length).fill(null);
+  let sum = 0;
+  let run = 0;
+  for (let i = 0; i < values.length; i++) {
+    const v = values[i];
+    if (v == null) {
+      sum = 0;
+      run = 0;
+      continue;
+    }
+    sum += v;
+    run++;
+    if (run > period) sum -= values[i - period];
+    if (run >= period) out[i] = sum / period;
+  }
+  return out;
+}
+
+/**
  * Bollinger Bands: SMA ± `multiplier` population standard deviations.
  * @param {number[]} values Closes, oldest first.
  * @param {number} [period=20] Window length in bars.
