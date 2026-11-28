@@ -1,0 +1,295 @@
+/* Chart area, range buttons, chart controls and the overlay legend. */
+.chart-section {
+  margin-top: 16px;
+}
+
+.chart-frame {
+  position: relative;
+}
+
+.chart-host {
+  position: relative;
+  height: 340px;
+  margin: 0 -4px;
+  touch-action: pan-y;
+}
+
+.stock-chart__canvas {
+  display: block;
+  cursor: crosshair;
+}
+
+.data-badge {
+  position: absolute;
+  top: 2px;
+  right: 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-faint);
+  font-size: 11px;
+  pointer-events: none;
+}
+
+.data-badge.is-live {
+  color: var(--text-muted);
+}
+
+.data-badge.is-live::before {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--green);
+  content: '';
+  animation: live-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes live-pulse {
+  50% {
+    opacity: 0.3;
+  }
+}
+
+/* Load states (see ChartStatus.js): the chart only shows once real data has arrived. */
+.chart-skeleton,
+.chart-progress,
+.chart-error {
+  display: none;
+}
+
+.chart-frame[data-state='loading'] .chart-host,
+.chart-frame[data-state='error'] .chart-host,
+.chart-frame[data-state='loading'] .data-badge,
+.chart-frame[data-state='error'] .data-badge {
+  visibility: hidden;
+}
+
+.chart-frame[data-state='loading'] .chart-skeleton {
+  position: absolute;
+  inset: 30px 0 10px;
+  display: block;
+  border-radius: var(--radius-md);
+  background: linear-gradient(100deg, var(--surface-1) 30%, #17191b 50%, var(--surface-1) 70%) 0 0 / 300% 100%;
+  animation: skeleton-shimmer 1.4s ease-in-out infinite;
+}
+
+.chart-frame[data-state='refreshing'] .chart-host {
+  opacity: 0.4;
+  transition: opacity 0.15s;
+}
+
+.chart-frame[data-state='refreshing'] .chart-progress {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  display: block;
+  height: 2px;
+  overflow: hidden;
+  background: var(--border);
+}
+
+.chart-frame[data-state='refreshing'] .chart-progress::after {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 35%;
+  background: var(--accent);
+  content: '';
+  animation: progress-slide 0.9s ease-in-out infinite;
+}
+
+.chart-frame[data-state='error'] .chart-error {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 24px;
+  text-align: center;
+}
+
+.chart-error__text {
+  max-width: 420px;
+  color: var(--text-secondary);
+}
+
+@keyframes skeleton-shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: 0 0;
+  }
+}
+
+@keyframes progress-slide {
+  from {
+    left: -35%;
+  }
+  to {
+    left: 100%;
+  }
+}
+
+/* Range buttons */
+.timeframe-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding-top: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.timeframe-bar__group {
+  display: flex;
+  gap: 2px;
+}
+
+.timeframe-bar__btn {
+  position: relative;
+  padding: 10px 10px 12px;
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: 700;
+  transition: color 0.12s;
+}
+
+.timeframe-bar__btn:hover,
+.timeframe-bar__btn.is-active {
+  color: var(--accent);
+}
+
+.timeframe-bar__btn.is-active::after {
+  position: absolute;
+  right: 8px;
+  bottom: -1px;
+  left: 8px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  content: '';
+}
+
+.timeframe-bar__trailing {
+  display: flex;
+  align-items: center;
+  padding-bottom: 6px;
+}
+
+/* Chart type + toggles */
+.chart-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.segmented {
+  display: inline-flex;
+  padding: 2px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-pill);
+}
+
+.segmented__btn {
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: 600;
+}
+
+.segmented__btn:hover {
+  color: var(--text);
+}
+
+.segmented__btn.is-active {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.chip-toggle {
+  padding: 4px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-pill);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: 600;
+}
+
+.chip-toggle:hover {
+  color: var(--text);
+}
+
+.chip-toggle.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* Overlay legend */
+.overlay-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.overlay-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 4px 0 10px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+  font-size: var(--text-xs);
+  font-weight: 600;
+}
+
+.overlay-chip__swatch {
+  flex: none;
+  width: 12px;
+  height: 3px;
+  border-radius: 2px;
+}
+
+.overlay-chip__value {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.overlay-chip__value:empty {
+  display: none;
+}
+
+.overlay-chip__remove {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  color: var(--text-muted);
+}
+
+.overlay-chip__remove:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.overlay-legend__clear {
+  padding: 0 8px;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  font-weight: 600;
+}
+
+.overlay-legend__clear:hover {
+  color: var(--accent);
+}

@@ -1,0 +1,282 @@
+import { readableTextColor, toRgba } from '../colors.js';
+
+/**
+ * Draws resolved overlays (see overlays.js). Zones and band fills go *behind* the price
+ * (drawOverlayBackground); lines, markers and labels go on top (drawOverlayForeground).
+ */
+
+export function drawOverlayBackground(env, overlays) {
+  const { ctx, plot, xScale, yScale } = env;
+  for (const o of overlays) {
+    if (o.kind === 'hzone') {
+      const top = yScale.map(o.high);
+      const bottom = yScale.map(o.low);
+      ctx.fillStyle = toRgba(o.color, 0.12);
+      ctx.fillRect(plot.left, top, plot.width, bottom - top);
+      ctx.strokeStyle = toRgba(o.color, 0.45);
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(plot.left, Math.round(top) + 0.5);
+      ctx.lineTo(plot.right, Math.round(top) + 0.5);
+      ctx.moveTo(plot.left, Math.round(bottom) + 0.5);
+      ctx.lineTo(plot.right, Math.round(bottom) + 0.5);
+      ctx.stroke();
+    } else if (o.kind === 'vzone') {
+      const left = xScale.map(o.i0);
+      const right = xScale.map(o.i1);
+      ctx.fillStyle = toRgba(o.color, 0.13);
+      ctx.fillRect(left, plot.top, Math.max(2, right - left), plot.height);
+    } else if (o.kind === 'band') {
+      fillBetween(env, o.upper, o.lower, toRgba(o.color, 0.08));
+    }
+  }
+}
+
+export function drawOverlayForeground(env, overlays) {
+  const { ctx, plot, xScale, yScale } = env;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(plot.left - 2, plot.top - 2, plot.width + 4, plot.height + 4);
+  ctx.clip();
+  for (const o of overlays) {
+    switch (o.kind) {
+      case 'line':
+        strokeValues(env, o.values, o.color, 1.6, o.dash ?? []);
+        break;
+      case 'band':
+        strokeValues(env, o.upper, o.color, 1.2, []);
+        strokeValues(env, o.lower, o.color, 1.2, []);
+        strokeValues(env, o.middle, o.color, 1, [4, 4]);
+        break;
+      case 'hline': {
+        const y = Math.round(yScale.map(o.price)) + 0.5;
+        strokeLine(ctx, plot.left, y, plot.right, y, o.color, 1.3, o.dash);
+        break;
+      }
+      case 'segment': {
+        const [x0, y0, x1, y1] = segmentEnds(env, o);
+        strokeLine(ctx, x0, y0, x1, y1, o.color, 1.8, []);
+        dot(ctx, xScale.map(o.i0), yScale.map(o.p0), 3, o.color, env.theme.background);
+        dot(ctx, xScale.map(o.i1), yScale.map(o.p1), 3, o.color, env.theme.background);
+        break;
+      }
+      case 'path':
+        strokePoints(env, o.pts, o.color, 2, o.dash ?? []);
+        break;
+      default:
+        break;
+    }
+  }
+  ctx.restore();
+
+  for (const o of overlays) {
+    switch (o.kind) {
+      case 'hline': {
+        const text = o.label ? `${o.label} ${env.formatPrice(o.price)}` : env.formatPrice(o.price);
+        priceTag(env, yScale.map(o.price), text, o.color);
+        break;
+      }
+      case 'hzone':
+        if (o.label) textLabel(env, plot.left + 6, yScale.map(o.high) + 14, o.label, o.color, 'left');
+        break;
+      case 'vzone':
+        if (o.label) textLabel(env, Math.max(plot.left, xScale.map(o.i0)) + 6, plot.top + 14, o.label, o.color, 'left');
+        break;
+      case 'segment':
+        if (o.label) {
+          const [, , x1, y1] = segmentEnds(env, o);
+          textLabel(env, x1 - 4, y1 - 8, o.label, o.color, 'right');
+        }
+        break;
+      case 'path':
+        if (o.label && o.pts.length) {
+          const lastPoint = o.pts[o.pts.length - 1];
+          textLabel(env, xScale.map(lastPoint.i) - 4, yScale.map(lastPoint.v) - 8, o.label, o.color, 'right');
+        }
+        break;
+      case 'marker':
+        drawMarker(env, o);
+        break;
+      default:
+        break;
+    }
+  }
+}
+
+function segmentEnds({ xScale, yScale, plot }, o) {
+  const x0 = xScale.map(o.i0);
+  const y0 = yScale.map(o.p0);
+  let x1 = xScale.map(o.i1);
+  let y1 = yScale.map(o.p1);
+  if (o.extend && x1 !== x0) {
+    const slope = (y1 - y0) / (x1 - x0);
+    y1 = y0 + slope * (plot.right - x0);
+    x1 = plot.right;
+  }
+  return [x0, y0, x1, y1];
+}
+
+function strokeLine(ctx, x0, y0, x1, y1, color, width, dash) {
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width;
+  ctx.setLineDash(dash ?? []);
+  ctx.beginPath();
+  ctx.moveTo(x0, y0);
+  ctx.lineTo(x1, y1);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function strokeValues({ ctx, xScale, yScale }, values, color, width, dash) {
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width;
+  ctx.lineJoin = 'round';
+  ctx.setLineDash(dash);
+  ctx.beginPath();
+  let drawing = false;
+  for (let i = 0; i < values.length; i++) {
+    const v = values[i];
+    if (v == null) {
+      drawing = false;
+      continue;
+    }
+    const x = xScale.map(i);
+    const y = yScale.map(v);
+    if (drawing) ctx.lineTo(x, y);
+    else ctx.moveTo(x, y);
+    drawing = true;
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
+function strokePoints({ ctx, xScale, yScale }, pts, color, width, dash) {
+  if (pts.length < 2) return;
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  ctx.setLineDash(dash);
+  ctx.beginPath();
+  pts.forEach((p, k) => {
+    const x = xScale.map(p.i);
+    const y = yScale.map(p.v);
+    if (k === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  });
+  ctx.stroke();
+  ctx.restore();
+}
+
+function fillBetween({ ctx, xScale, yScale }, upper, lower, fill) {
+  const indexes = [];
+  for (let i = 0; i < upper.length; i++) if (upper[i] != null && lower[i] != null) indexes.push(i);
+  if (indexes.length < 2) return;
+  ctx.save();
+  ctx.beginPath();
+  indexes.forEach((i, k) => {
+    const x = xScale.map(i);
+    const y = yScale.map(upper[i]);
+    if (k === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  });
+  for (let k = indexes.length - 1; k >= 0; k--) ctx.lineTo(xScale.map(indexes[k]), yScale.map(lower[indexes[k]]));
+  ctx.closePath();
+  ctx.fillStyle = fill;
+  ctx.fill();
+  ctx.restore();
+}
+
+function dot(ctx, x, y, radius, fill, ring) {
+  ctx.beginPath();
+  ctx.arc(x, y, radius, 0, Math.PI * 2);
+  ctx.fillStyle = fill;
+  ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = ring;
+  ctx.stroke();
+}
+
+function roundedRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+/** Pill-shaped price label on the right edge for horizontal lines. */
+function priceTag({ ctx, plot, theme }, y, text, color) {
+  if (y < plot.top - 1 || y > plot.bottom + 1) return;
+  ctx.save();
+  ctx.font = `600 11px ${theme.font}`;
+  const width = ctx.measureText(text).width + 12;
+  const height = 18;
+  const x = plot.right - width;
+  const top = Math.min(Math.max(y - height / 2, plot.top - 4), plot.bottom - height + 4);
+  roundedRect(ctx, x, top, width, height, 9);
+  ctx.fillStyle = color;
+  ctx.fill();
+  ctx.fillStyle = readableTextColor(color);
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, x + 6, top + height / 2 + 0.5);
+  ctx.restore();
+}
+
+function textLabel({ ctx, theme, width }, x, y, text, color, align) {
+  ctx.save();
+  ctx.font = `600 11px ${theme.font}`;
+  const textWidth = ctx.measureText(text).width;
+  let left = align === 'right' ? x - textWidth : x;
+  left = Math.min(Math.max(left, 2), width - textWidth - 2);
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = theme.background;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  ctx.strokeText(text, left, y);
+  ctx.fillStyle = color;
+  ctx.fillText(text, left, y);
+  ctx.restore();
+}
+
+function drawMarker(env, marker) {
+  const { ctx, xScale, yScale, plot, theme, width, height } = env;
+  if (!Number.isFinite(marker.price)) return;
+  const x = xScale.map(marker.i);
+  const y = yScale.map(marker.price);
+  if (x < plot.left - 1 || x > plot.right + 1) return;
+
+  ctx.save();
+  ctx.font = `600 11px ${theme.font}`;
+  const text = marker.text || '';
+  const boxWidth = ctx.measureText(text).width + 12;
+  const boxHeight = 20;
+  const above = marker.position !== 'below';
+  const boxTop = Math.min(Math.max(above ? y - 14 - boxHeight : y + 14, 2), height - boxHeight - 2);
+  const boxLeft = Math.min(Math.max(x - boxWidth / 2, 2), width - boxWidth - 2);
+
+  if (text) {
+    ctx.strokeStyle = marker.color;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x, above ? boxTop + boxHeight : boxTop);
+    ctx.stroke();
+    roundedRect(ctx, boxLeft, boxTop, boxWidth, boxHeight, 5);
+    ctx.fillStyle = marker.color;
+    ctx.fill();
+    ctx.fillStyle = readableTextColor(marker.color);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, boxLeft + 6, boxTop + boxHeight / 2 + 0.5);
+  }
+  dot(ctx, x, y, 4, marker.color, theme.background);
+  ctx.restore();
+}

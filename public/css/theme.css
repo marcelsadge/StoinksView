@@ -1,0 +1,80 @@
+/*
+ * Design tokens: Robinhood's dark mode palette, type scale and shapes.
+ * Every other stylesheet uses these variables instead of raw values.
+ */
+:root {
+  color-scheme: dark;
+
+  /* Surfaces */
+  --bg: #000000;
+  --surface-1: #0c0d0e;
+  --surface-2: #1e2124;
+  --surface-3: #2a2e33;
+  --border: #23262a;
+  --border-strong: #383c41;
+
+  /* Text */
+  --text: #ffffff;
+  --text-secondary: #c6cacf;
+  --text-muted: #8c9298;
+  --text-faint: #5c6268;
+
+  /* Robinhood market colors */
+  --green: #00c805;
+  --green-hover: #1fd924;
+  --green-soft: rgba(0, 200, 5, 0.13);
+  --red: #ff5000;
+  --red-hover: #ff6a26;
+  --red-soft: rgba(255, 80, 0, 0.13);
+
+  /* Page accent follows the price direction (see [data-trend] below), just like Robinhood. */
+  --accent: var(--green);
+  --accent-hover: var(--green-hover);
+  --accent-soft: var(--green-soft);
+  --accent-contrast: #000000;
+
+  /* Chart */
+  --chart-reference: #5b6066;
+  --chart-crosshair: #7c8288;
+  --chart-grid: #16181a;
+
+  /* Assistant panel (VS Code-style side bar) */
+  --ai-bg: #0a0b0c;
+  --ai-surface: #141618;
+  --ai-surface-2: #1d2023;
+  --ai-border: #24272a;
+  --ai-border-strong: #33373b;
+  --ai-text: #d5d8db;
+  --ai-muted: #8a8f94;
+  --ai-faint: #62676c;
+  --ai-working: #e5c07b;
+  --ai-error: #ff8a5c;
+  --ai-focus: #00c805;
+  --ai-width: 400px;
+
+  /* Type */
+  --font-sans: "Inter", "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "Cascadia Code", "Cascadia Mono", "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-md: 15px;
+  --text-lg: 17px;
+  --text-xl: 24px;
+  --text-hero: 36px;
+
+  /* Shape & depth */
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-pill: 999px;
+  --nav-height: 64px;
+  --shadow-pop: 0 12px 32px rgba(0, 0, 0, 0.65), 0 0 0 1px var(--border-strong);
+
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238c9298' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+}
+
+[data-trend='down'] {
+  --accent: var(--red);
+  --accent-hover: var(--red-hover);
+  --accent-soft: var(--red-soft);
+}
